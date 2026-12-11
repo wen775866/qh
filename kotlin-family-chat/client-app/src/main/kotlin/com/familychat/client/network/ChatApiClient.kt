@@ -288,7 +288,7 @@ class ChatApiClient {
                     if (decoded != null) emit(decoded)
                 }
             }
-            val reason = runCatching { session.closeReason.await() }.getOrNull()
+            val reason = session.closeReason.value
             if (reason?.code == CloseReason.Codes.VIOLATED_POLICY.code) {
                 throw UnauthorizedSessionException(reason.message.ifBlank { "登录凭证已失效，请重新登录" })
             }
