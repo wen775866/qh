@@ -39,6 +39,11 @@ HearthChat 是一个纯 Kotlin 编写的多家庭隔离端到端加密聊天工�
 
 ## 三、 推送到 GitHub 并自动生成双 APK
 
+工程已在 **两个位置** 同步配置了 GitHub Actions 自动打包工作流，无论采用哪种推送方式都会在 **任意分支 / 标签推送、PR 或手动触发** 时自动启动构建：
+
+1. **直接推送整个工作区仓库**（使用仓库根目录 `/.github/workflows/build-apks.yml`，自动进入 `kotlin-family-chat` 目录打包）；
+2. **下载 `hearthchat-kotlin-dual-apk.zip` 后单独建仓推送**（使用压缩包内的 `.github/workflows/build-apks.yml`）。
+
 ```bash
 git init
 git add .
@@ -48,7 +53,9 @@ git remote add origin https://github.com/<你的用户名>/<你的仓库名>.git
 git push -u origin main
 ```
 
-推送后在 GitHub **Actions** 标签页可下载 `family-chat-client-apk`（前端 APK）与 `family-chat-server-apk`（后端 APK；未配置签名密钥时输出未签名 Release APK 与可直接安装的 Debug APK）。
+- 推送后前往 GitHub **Actions** 标签页，等待 `Build HearthChat Dual APKs (Frontend + Backend)` 运行完成，即可下载 `family-chat-client-apk`（前端 APK）与 `family-chat-server-apk`（后端 APK；未配置签名密钥时输出未签名 Release APK 与可直接安装的 Debug APK）。
+- 也可在 **Actions → Build HearthChat Dual APKs → Run workflow** 手动触发；推送 `v*` 标签（如 `git tag v1.3.0 && git push origin v1.3.0`）会自动发布 GitHub Release。
+- 若仓库首次导入或 Fork 后未见工作流运行，请确认 GitHub 仓库的 **Settings → Actions → General** 已启用 *Allow all actions and reusable workflows*，并且仓库根目录确实包含 `.github/workflows/build-apks.yml`。
 
 ---
 
