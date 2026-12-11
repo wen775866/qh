@@ -23,10 +23,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
 
       - name: Set up JDK 17
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: '17'
@@ -45,10 +45,9 @@ jobs:
           fi
 
       - name: Setup Gradle 8.10.2
-        uses: gradle/actions/setup-gradle@v4
+        uses: gradle/actions/setup-gradle@v5
         with:
           gradle-version: '8.10.2'
-          build-root-directory: kotlin-family-chat
 
       - name: Build Client Debug & Release APKs
         env:
@@ -113,7 +112,7 @@ jobs:
           fi
 
       - name: Upload Frontend Client APK Artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: family-chat-client-apk
           path: kotlin-family-chat/dist-client/*.apk
@@ -126,10 +125,10 @@ jobs:
       CLOUDFLARED_VERSION: "2025.2.1"
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
 
       - name: Set up JDK 17
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: '17'
@@ -148,10 +147,9 @@ jobs:
           fi
 
       - name: Setup Gradle 8.10.2
-        uses: gradle/actions/setup-gradle@v4
+        uses: gradle/actions/setup-gradle@v5
         with:
           gradle-version: '8.10.2'
-          build-root-directory: kotlin-family-chat
 
       - name: Bundle cloudflared linux-arm64 into Server jniLibs (Option A)
         run: |
@@ -223,7 +221,7 @@ jobs:
           fi
 
       - name: Upload Backend Server APK Artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: family-chat-server-apk
           path: kotlin-family-chat/dist-server/*.apk
@@ -236,13 +234,13 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Download Client APK Artifact
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v7
         with:
           name: family-chat-client-apk
           path: release-assets
 
       - name: Download Server APK Artifact
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v7
         with:
           name: family-chat-server-apk
           path: release-assets

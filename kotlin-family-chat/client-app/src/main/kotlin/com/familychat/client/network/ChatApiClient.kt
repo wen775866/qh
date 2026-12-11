@@ -42,7 +42,6 @@ import io.ktor.websocket.CloseReason
 import io.ktor.websocket.DefaultWebSocketSession
 import io.ktor.websocket.Frame
 import io.ktor.websocket.close
-import io.ktor.websocket.closeReason
 import io.ktor.websocket.readText
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
@@ -288,7 +287,7 @@ class ChatApiClient {
                     if (decoded != null) emit(decoded)
                 }
             }
-            val reason = session.closeReason.value
+            val reason = runCatching { session.closeReason.await() }.getOrNull()
             if (reason?.code == CloseReason.Codes.VIOLATED_POLICY.code) {
                 throw UnauthorizedSessionException(reason.message.ifBlank { "登录凭证已失效，请重新登录" })
             }

@@ -1472,6 +1472,7 @@ private fun CloudflareTunnelTab(
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun AdminOfflineAiTab(
     runtime: ServerRuntimeState,
