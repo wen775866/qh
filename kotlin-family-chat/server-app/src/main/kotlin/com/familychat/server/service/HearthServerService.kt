@@ -104,8 +104,10 @@ class HearthServerService : Service() {
                 _runtimeState.value = _runtimeState.value.copy(tunnel = tunnelState)
                 if (_runtimeState.value.running) {
                     val text = when {
-                        tunnelState.running && !tunnelState.publicUrl.isNullOrBlank() ->
-                            "专属隧道运行中 · ${tunnelState.publicUrl}"
+                        tunnelState.connected && !tunnelState.publicUrl.isNullOrBlank() ->
+                            "专属隧道已打通 · ${tunnelState.publicUrl}"
+                        tunnelState.running ->
+                            "正在连接专属隧道 · ${tunnelState.publicUrl ?: "HTTP/2"}"
                         tunnelState.reconnecting ->
                             "专属隧道断开，第 ${tunnelState.reconnectAttempt} 次自动重连中..."
                         else ->

@@ -95,6 +95,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -495,13 +496,19 @@ private fun ServerAdminRoot(
                             text = buildString {
                                 if (consoleUsername.isNotBlank()) append("管理员:$consoleUsername · ")
                                 append(if (runtime.running) "Ktor:${runtime.port} 运行中" else "服务待机")
-                                if (runtime.tunnel.running) append(" · ${runtime.tunnel.kind.label}")
+                                if (runtime.tunnel.connected) {
+                                    append(" · 隧道已打通")
+                                } else if (runtime.tunnel.running) {
+                                    append(" · 隧道连接中")
+                                }
                                 if (runtime.paired && runtime.boundFamilyId.isNotBlank()) {
                                     append(" · 家庭 ${runtime.boundFamilyId}")
                                 }
                             },
                             style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 },
@@ -1205,9 +1212,11 @@ private fun CloudflareTunnelTab(
                 Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(
                         text = when {
-                            runtime.paired && tunnel.running -> "家庭专属隧道运行中（完全自治，无需连接管理端）"
+                            runtime.paired && tunnel.connected -> "家庭专属隧道已打通（完全自治，无需连接管理端）"
+                            tunnel.connected -> "Cloudflare 固定隧道已打通"
+                            tunnel.running && tunnel.error != null -> "专属隧道连接受阻，请查看下方诊断信息"
+                            tunnel.running -> "正在连接 Cloudflare 边缘节点 (HTTP/2)..."
                             tunnel.reconnecting -> "专属隧道断开，第 ${tunnel.reconnectAttempt} 次自动重连中..."
-                            tunnel.running -> "Cloudflare 固定隧道已打通"
                             else -> "Cloudflare Tunnel 内网穿透（本地端口 ${runtime.port}）"
                         },
                         style = MaterialTheme.typography.titleSmall,
@@ -1216,8 +1225,9 @@ private fun CloudflareTunnelTab(
                     )
                     Text(
                         text = buildString {
-                            append(if (tunnel.binaryAvailable) "已内置 libcloudflared.so" else "未检测到 libcloudflared.so")
+                            append(if (tunnel.binaryAvailable) "已内置 libcloudflared.so (Android DNS)" else "未检测到 libcloudflared.so")
                             append(" · 默认传输协议：HTTP/2")
+                            if (tunnel.connected) append(" · 边缘节点已注册")
                         },
                         style = MaterialTheme.typography.bodySmall,
                         color = mutedText
@@ -1269,7 +1279,11 @@ private fun CloudflareTunnelTab(
                     }
 
                     tunnel.error?.let { err ->
-                        Text(err, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                        Text(
+                            text = err,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (tunnel.running) Color(0xFFFCA5A5) else MaterialTheme.colorScheme.error
+                        )
                     }
                 }
             }

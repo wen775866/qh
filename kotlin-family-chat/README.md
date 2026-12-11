@@ -65,4 +65,4 @@ git push -u origin main
 - **本地 Gradle 构建**：仓库通过 `gradle/actions/setup-gradle@v5`（Gradle `8.10.2`）在 CI 中自动构建，未提交 `gradlew` 脚本；如需命令行本地编译，请安装 Gradle `8.10.2` 后执行 `gradle :client-app:assembleDebug :server-app:assembleDebug`。
 - **端到端加密与本机密钥保护**：消息采用 `AES-256-GCM`（结合 `familyId` 的家庭作用域 PBKDF2 派生盐，兼容旧版密文读取）；客户端会话 Token、家庭共享口令与管理员凭证均经 Android Keystore AES-GCM 加密持久化。支持在聊天页与安全设置中随时更新家庭加密口令。
 - **WebSocket 与局域网禁用**：已全面取消明文 `http://` 局域网直连及 URL Query `?token=` 鉴权，仅允许通过 `Authorization: Bearer <JWT>` 连接专属 HTTPS/WSS 隧道域名。
-- **Android 非 Root 隧道 DNS 提示**：精简版 Android ROM 缺少 `/etc/resolv.conf` 且无 Root 权限时，`cloudflared` 若报错 `dial udp [::1]:53` 或域名解析失败，请关闭系统代理/VPN 工具或切换至正常 Wi-Fi / 4G 网络后重试（隧道管理器自带指数退避自动重连）。
+- **Android 非 Root 隧道 DNS 自动适配**：CI 构建时会自动从源码交叉编译带 Android DNS 补丁的静态 `libcloudflared.so`（优先读取服务端注入的手机 Wi-Fi/5G/VPN 系统 DNS 及 `223.5.5.5`、`119.29.29.29`、`1.1.1.1`、`8.8.8.8` 备用节点），无需 Root 或 `/etc/resolv.conf` 即可在真机上直连 Cloudflare 边缘节点。如遇极端网络阻断导致长期无法注册边缘节点，可尝试切换网络或暂时关闭系统代理后等待指数退避重连。

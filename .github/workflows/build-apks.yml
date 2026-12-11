@@ -305,6 +305,7 @@ jobs:
     runs-on: ubuntu-latest
     env:
       CLOUDFLARED_VERSION: "2025.2.1"
+      CLOUDFLARED_PATCH_REV: "android-dns-v1"
     steps:
       - name: Checkout repository
         uses: actions/checkout@v6
@@ -339,16 +340,41 @@ jobs:
           path: ~/.hearthchat-ci/server-release.keystore
           key: hearthchat-server-ci-keystore-v1
 
-      - name: Bundle cloudflared linux-arm64 into Server jniLibs (Option A)
+      - name: Restore Cached Android-Patched libcloudflared.so
+        id: cloudflared-cache
+        uses: actions/cache@v5
+        with:
+          path: kotlin-family-chat/server-app/src/main/jniLibs/arm64-v8a/libcloudflared.so
+          key: hearthchat-libcloudflared-${{ env.CLOUDFLARED_VERSION }}-${{ env.CLOUDFLARED_PATCH_REV }}-${{ hashFiles('kotlin-family-chat/scripts/build-cloudflared-android.sh') }}
+
+      - name: Fetch cloudflared Source
+        if: steps.cloudflared-cache.outputs.cache-hit != 'true'
         run: |
-          mkdir -p server-app/src/main/jniLibs/arm64-v8a
-          curl -fL --retry 3 -o server-app/src/main/jniLibs/arm64-v8a/libcloudflared.so \
-            "https://github.com/cloudflare/cloudflared/releases/download/${CLOUDFLARED_VERSION}/cloudflared-linux-arm64"
+          rm -rf "${RUNNER_TEMP}/cloudflared-src"
+          git clone --depth 1 --branch "${CLOUDFLARED_VERSION}" https://github.com/cloudflare/cloudflared.git "${RUNNER_TEMP}/cloudflared-src"
+
+      - name: Set up Go Toolchain
+        if: steps.cloudflared-cache.outputs.cache-hit != 'true'
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: ${{ runner.temp }}/cloudflared-src/go.mod
+          cache: false
+
+      - name: Build Android-DNS-Patched cloudflared (linux/arm64 static)
+        if: steps.cloudflared-cache.outputs.cache-hit != 'true'
+        env:
+          CLOUDFLARED_SRC_DIR: ${{ runner.temp }}/cloudflared-src
+        run: |
+          bash scripts/build-cloudflared-android.sh server-app/src/main/jniLibs/arm64-v8a/libcloudflared.so
+
+      - name: Verify Bundled libcloudflared.so ELF Binary
+        run: |
           chmod +x server-app/src/main/jniLibs/arm64-v8a/libcloudflared.so
           if ! head -c 4 server-app/src/main/jniLibs/arm64-v8a/libcloudflared.so | grep -q $'\x7fELF'; then
-            echo "Downloaded libcloudflared.so is not a valid ELF binary" >&2
+            echo "Built libcloudflared.so is not a valid ELF binary" >&2
             exit 1
           fi
+          ls -lh server-app/src/main/jniLibs/arm64-v8a/libcloudflared.so
 
       - name: Build Server Debug & Release APKs
         env:
