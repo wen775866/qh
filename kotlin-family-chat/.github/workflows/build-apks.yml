@@ -56,13 +56,17 @@ jobs:
             -PMANAGEMENT_PORTAL_URL="$MANAGEMENT_PORTAL_URL"
 
       - name: Sign Release APK if keystore secrets exist (optional)
-        if: ${{ secrets.KEYSTORE_BASE64 != '' && secrets.KEYSTORE_PASSWORD != '' && secrets.KEY_ALIAS != '' && secrets.KEY_PASSWORD != '' }}
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
+          if [ -z "${KEYSTORE_BASE64:-}" ] || [ -z "${KEYSTORE_PASSWORD:-}" ] || [ -z "${KEY_ALIAS:-}" ] || [ -z "${KEY_PASSWORD:-}" ]; then
+            echo "Keystore secrets not configured; keeping unsigned release APK."
+            exit 0
+          fi
+          trap 'rm -f release.keystore' EXIT
           UNSIGNED_APK=$(find client-app/build/outputs/apk/release -maxdepth 1 -name '*-unsigned.apk' | head -n 1 || true)
           if [ -z "$UNSIGNED_APK" ]; then
             UNSIGNED_APK=$(find client-app/build/outputs/apk/release -maxdepth 1 -name '*.apk' | head -n 1 || true)
@@ -161,13 +165,17 @@ jobs:
         run: gradle :server-app:assembleDebug :server-app:assembleRelease --no-daemon
 
       - name: Sign Release APK if keystore secrets exist (optional)
-        if: ${{ secrets.KEYSTORE_BASE64 != '' && secrets.KEYSTORE_PASSWORD != '' && secrets.KEY_ALIAS != '' && secrets.KEY_PASSWORD != '' }}
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
+          if [ -z "${KEYSTORE_BASE64:-}" ] || [ -z "${KEYSTORE_PASSWORD:-}" ] || [ -z "${KEY_ALIAS:-}" ] || [ -z "${KEY_PASSWORD:-}" ]; then
+            echo "Keystore secrets not configured; keeping unsigned release APK."
+            exit 0
+          fi
+          trap 'rm -f release.keystore' EXIT
           UNSIGNED_APK=$(find server-app/build/outputs/apk/release -maxdepth 1 -name '*-unsigned.apk' | head -n 1 || true)
           if [ -z "$UNSIGNED_APK" ]; then
             UNSIGNED_APK=$(find server-app/build/outputs/apk/release -maxdepth 1 -name '*.apk' | head -n 1 || true)
