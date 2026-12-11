@@ -1,0 +1,14 @@
+# Keep Ktor, Netty, Room & Kotlinx Serialization models intact
+-keepattributes *Annotation*, InnerClasses, Signature
+-keepclassmembers class kotlinx.serialization.json.** { *** Companion; }
+-keepclasseswithmembers class com.familychat.shared.** { *; }
+-keep class com.familychat.server.data.** { *; }
+-keep class io.ktor.** { *; }
+-keep class io.netty.** { *; }
+-keep class com.google.zxing.** { *; }
+-keep class com.journeyapps.barcodescanner.** { *; }
+-dontwarn io.netty.**
+-dontwarn io.ktor.**
+-dontwarn com.google.mediapipe.**
+-dontwarn com.google.mlkit.**
+-dontwarn org.slf4j.**
