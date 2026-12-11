@@ -53,7 +53,7 @@ git remote add origin https://github.com/<你的用户名>/<你的仓库名>.git
 git push -u origin main
 ```
 
-- 推送后前往 GitHub **Actions** 标签页，等待 `Build HearthChat Dual APKs (Frontend + Backend)` 运行完成。每次分支推送或手动触发都会自动叠加版本号（`v1.3.1` → `v1.3.2`…，并同步递增 Android `versionCode`），同时直接发布到仓库 **Releases** 页面与构建摘要（可不解压 `.zip` 直接点击下载 `.apk` 安装包）；Actions Artifacts 中仍会保留 `.zip` 备份（未配置签名密钥时输出未签名 Release APK 与可直接安装的 Debug APK）。
+- 推送后前往 GitHub **Actions** 标签页，等待 `Build HearthChat Dual APKs (Frontend + Backend)` 运行完成。每次分支推送或手动触发都会自动叠加版本号（`v1.3.1` → `v1.3.2`…，并同步递增 Android `versionCode` 与 APK 文件名），自动完成 `zipalign` 与 **V1+V2+V3 签名校验**（未配置专属签名 Secrets 时会自动生成并缓存 CI 签名证书，不再输出无法安装的未签名包），并直接发布到仓库 **Releases** 页面与构建摘要（可不解压 `.zip` 直接点击下载并安装 `.apk`）。
 - 也可在 **Actions → Build HearthChat Dual APKs → Run workflow** 手动触发，并可选择 `patch` / `minor` / `major` 自动递增方式或手动指定 `custom_version`；推送 `v*` 标签（如 `git tag v2.0.0 && git push origin v2.0.0`）也会按该标签版本直接打包发布。
 - 若仓库首次导入或 Fork 后未见工作流运行，请确认 GitHub 仓库的 **Settings → Actions → General** 已启用 *Allow all actions and reusable workflows* 与 *Read and write permissions*，并且仓库根目录确实包含 `.github/workflows/build-apks.yml`。
 
