@@ -32,7 +32,9 @@ data class OfflineModelSpec(
     val sizeMb: Int,
     val minRamGb: Int,
     val tier: DeviceRamTier,
+    val paramBadge: String,
     val summary: String,
+    val highlights: String,
     val downloadUrl: String
 )
 
@@ -49,12 +51,14 @@ object ModelCatalog {
     val models: List<OfflineModelSpec> = listOf(
         OfflineModelSpec(
             id = "gemma-3-1b-int4",
-            name = "Gemma-3 1B Int4（轻量版）",
+            name = "Gemma-3 1B Int4（轻量极速版）",
             fileName = "gemma3-1b-it-int4.task",
             sizeMb = 554,
             minRamGb = 4,
             tier = DeviceRamTier.LOW,
-            summary = "内存占用低，适合 4GB 老旧安卓机日常整理聊天清单与基础账单",
+            paramBadge = "1B 参数 · Int4",
+            summary = "体积小、加载仅需数秒，适合 4GB 入门机快速提取买菜小票与日常采购清单。",
+            highlights = "低内存占用 · 极速冷启动 · 基础账单与短消息待办整理",
             downloadUrl = "https://huggingface.co/litert-community/Gemma3-1B-IT/resolve/main/gemma3-1b-it-int4.task"
         ),
         OfflineModelSpec(
@@ -64,17 +68,21 @@ object ModelCatalog {
             sizeMb = 980,
             minRamGb = 6,
             tier = DeviceRamTier.MEDIUM,
-            summary = "中文小票、外卖账单和家庭对话归纳准确率高，推荐 6-8GB 手机",
+            paramBadge = "1.5B 参数 · Int4",
+            summary = "专为中文语义优化，外卖/商超票据金额分类及家庭群聊纪要准确率高，6-8GB 手机首选。",
+            highlights = "中文语义强 · 账单分类精准 · 速度与准确度兼顾",
             downloadUrl = "https://huggingface.co/litert-community/Qwen2.5-1.5B-Instruct/resolve/main/Qwen2.5-1.5B-Instruct_multi-prefill-seq_q8_ekv1280.task"
         ),
         OfflineModelSpec(
             id = "gemma-2-2b-int4",
-            name = "Gemma-2 2B Int4（增强版）",
+            name = "Gemma-2 2B Int4（长文本增强版）",
             fileName = "gemma2-2b-it-cpu-int4.bin",
             sizeMb = 1350,
             minRamGb = 8,
             tier = DeviceRamTier.MEDIUM,
-            summary = "长段聊天纪要与多笔复合账单整理能力更强，适合 8GB 内存设备",
+            paramBadge = "2B 参数 · Int4",
+            summary = "推理更稳定，适合一次导入多段家庭对话、水电物业复合账单做结构化归档。",
+            highlights = "多行复合票据 · 结构化 JSON 输出稳定 · 适合 8GB 机型",
             downloadUrl = "https://huggingface.co/litert-community/Gemma2-2B-IT/resolve/main/gemma2-2b-it-cpu-int4.bin"
         ),
         OfflineModelSpec(
@@ -84,7 +92,9 @@ object ModelCatalog {
             sizeMb = 2100,
             minRamGb = 12,
             tier = DeviceRamTier.HIGH,
-            summary = "复杂多行账单、混合聊天上下文结构化提取最佳，适合 12GB+ 旗舰机",
+            paramBadge = "3B 参数 · Int4",
+            summary = "端侧最高中文理解精度，支持复杂长聊天上下文提炼与精细多列账目拆解。",
+            highlights = "复杂长对话总结 · 高精度多列账单 · 适合 12GB+ 旗舰机",
             downloadUrl = "https://huggingface.co/litert-community/Qwen2.5-3B-Instruct/resolve/main/Qwen2.5-3B-Instruct_multi-prefill-seq_q8_ekv1280.task"
         )
     )

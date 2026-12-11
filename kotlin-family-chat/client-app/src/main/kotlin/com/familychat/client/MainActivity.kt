@@ -10,6 +10,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -29,10 +30,11 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.ExitToApp
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AdminPanelSettings
-import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.ExpandLess
@@ -45,15 +47,18 @@ import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedCard
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
@@ -85,7 +90,10 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.familychat.client.data.SavedFamilyAccount
 import com.familychat.client.ui.ChatUiState
@@ -99,17 +107,29 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
+private val HearthCanvas = Color(0xFFF5F6F4)
+private val HearthSurface = Color(0xFFFFFFFF)
+private val HearthInset = Color(0xFFEEF1EE)
+private val HearthBorder = Color(0xFFE1E5E0)
+private val HearthInk = Color(0xFF111827)
+private val HearthMuted = Color(0xFF5D6660)
+private val HearthAccent = Color(0xFF1D4ED8)
+private val HearthAccentSoft = Color(0xFFE8EFFD)
+private val HearthDarkHero = Color(0xFF111827)
+
 private val ClientColorScheme = lightColorScheme(
-    primary = Color(0xFF0284C7),
+    primary = HearthAccent,
     onPrimary = Color.White,
-    primaryContainer = Color(0xFFE0F2FE),
-    onPrimaryContainer = Color(0xFF075985),
-    background = Color(0xFFF8FAFC),
-    surface = Color.White,
-    surfaceVariant = Color(0xFFF1F5F9),
-    onSurface = Color(0xFF0F172A),
-    onSurfaceVariant = Color(0xFF475569),
-    outline = Color(0xFFE2E8F0)
+    primaryContainer = HearthAccentSoft,
+    onPrimaryContainer = Color(0xFF1E3A8A),
+    background = HearthCanvas,
+    surface = HearthSurface,
+    surfaceVariant = HearthInset,
+    onSurface = HearthInk,
+    onSurfaceVariant = HearthMuted,
+    outline = HearthBorder,
+    error = Color(0xFFB91C1C),
+    errorContainer = Color(0xFFFEE2E2)
 )
 
 class MainActivity : ComponentActivity() {
@@ -123,6 +143,65 @@ class MainActivity : ComponentActivity() {
             }
         }
     }
+}
+
+@Composable
+private fun HearthSheet(
+    modifier: Modifier = Modifier,
+    color: Color = HearthSurface,
+    borderColor: Color = HearthBorder,
+    contentPadding: PaddingValues = PaddingValues(20.dp),
+    content: @Composable ColumnScope.() -> Unit
+) {
+    Surface(
+        modifier = modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(20.dp),
+        color = color,
+        border = BorderStroke(1.dp, borderColor)
+    ) {
+        Column(
+            modifier = Modifier.padding(contentPadding),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+            content = content
+        )
+    }
+}
+
+@Composable
+private fun HearthField(
+    value: String,
+    onValueChange: (String) -> Unit,
+    label: String,
+    placeholder: String = "",
+    keyboardType: KeyboardType = KeyboardType.Text,
+    isPassword: Boolean = false,
+    monospace: Boolean = false,
+    modifier: Modifier = Modifier
+) {
+    OutlinedTextField(
+        value = value,
+        onValueChange = onValueChange,
+        label = { Text(label) },
+        placeholder = if (placeholder.isNotBlank()) {
+            { Text(placeholder, color = HearthMuted.copy(alpha = 0.65f)) }
+        } else null,
+        keyboardOptions = KeyboardOptions(keyboardType = keyboardType),
+        visualTransformation = if (isPassword) PasswordVisualTransformation() else VisualTransformation.None,
+        textStyle = if (monospace) {
+            MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace)
+        } else {
+            MaterialTheme.typography.bodyMedium
+        },
+        shape = RoundedCornerShape(14.dp),
+        colors = OutlinedTextFieldDefaults.colors(
+            focusedBorderColor = HearthAccent,
+            unfocusedBorderColor = HearthBorder,
+            focusedContainerColor = Color(0xFFFAFBF9),
+            unfocusedContainerColor = Color(0xFFFAFBF9)
+        ),
+        singleLine = true,
+        modifier = modifier.fillMaxWidth()
+    )
 }
 
 @Composable
@@ -221,46 +300,82 @@ private fun ConnectScreen(
     var reloginPassword by remember { mutableStateOf("") }
 
     Scaffold(
-        containerColor = MaterialTheme.colorScheme.background,
+        containerColor = HearthCanvas,
         topBar = {
-            TopAppBar(
-                colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.surface),
-                navigationIcon = {
-                    if (state.addingAccount && state.currentUser != null && state.token.isNotBlank()) {
+            if (state.addingAccount && state.currentUser != null && state.token.isNotBlank()) {
+                TopAppBar(
+                    colors = TopAppBarDefaults.topAppBarColors(containerColor = HearthCanvas),
+                    navigationIcon = {
                         IconButton(onClick = onCancelAddAccount) {
                             Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回当前家庭")
                         }
-                    }
-                },
-                title = {
-                    Text(
-                        text = if (state.addingAccount) "加入或切换新家庭" else "HearthChat 家庭私密聊天",
-                        fontWeight = FontWeight.Bold
-                    )
-                }
-            )
+                    },
+                    title = { Text("接入新家庭", fontWeight = FontWeight.SemiBold) }
+                )
+            }
         }
     ) { innerPadding ->
         LazyColumn(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(innerPadding)
-                .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp)
+                .padding(innerPadding),
+            contentPadding = PaddingValues(horizontal = 20.dp, vertical = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(20.dp)
         ) {
+            item {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(38.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(HearthDarkHero),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Lock,
+                                contentDescription = null,
+                                tint = Color.White,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                        Text(
+                            text = "HearthChat",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = HearthInk
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = if (state.addingAccount) "接入新的家庭聊天室" else "家庭私密加密空间",
+                        fontSize = 26.sp,
+                        lineHeight = 32.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = HearthInk
+                    )
+                    Text(
+                        text = "使用授权手机号与 32 位口令码，自动接通专属家庭加密域名。",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = HearthMuted
+                    )
+                }
+            }
+
             if (state.savedAccounts.isNotEmpty()) {
                 item {
-                    OutlinedCard(shape = RoundedCornerShape(16.dp)) {
-                        Column(
-                            modifier = Modifier.padding(16.dp),
-                            verticalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            Text(
-                                text = "已保存的家庭 (${state.savedAccounts.size}) · 点击进入",
-                                fontWeight = FontWeight.SemiBold,
-                                style = MaterialTheme.typography.titleSmall
-                            )
-                            state.savedAccounts.forEach { account ->
+                    HearthSheet(contentPadding = PaddingValues(16.dp)) {
+                        Text(
+                            text = "已保存的家庭（${state.savedAccounts.size}）",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = HearthInk
+                        )
+                        Column {
+                            state.savedAccounts.forEachIndexed { idx, account ->
                                 SavedAccountRow(
                                     account = account,
                                     isCurrent = account.accountKey == state.activeAccountKey && account.token.isNotBlank(),
@@ -277,6 +392,9 @@ private fun ConnectScreen(
                                     },
                                     onRemove = { onRemoveAccount(account.accountKey) }
                                 )
+                                if (idx < state.savedAccounts.lastIndex) {
+                                    HorizontalDivider(color = HearthBorder)
+                                }
                             }
                         }
                     }
@@ -284,151 +402,154 @@ private fun ConnectScreen(
             }
 
             item {
-                OutlinedCard(shape = RoundedCornerShape(16.dp)) {
-                    Column(
-                        modifier = Modifier.padding(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
+                HearthSheet {
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         Text(
-                            text = "口令码登录 / 加入家庭",
-                            fontWeight = FontWeight.SemiBold,
-                            style = MaterialTheme.typography.titleMedium
+                            text = "口令码登录或注册",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = HearthInk
                         )
                         Text(
-                            text = "输入授权手机号与 32 位口令码，管理端校验通过后将自动切换专属家庭域名并接入聊天室（管理员与家庭成员各自使用独立口令码）。",
+                            text = "管理员和家人均使用各自独立的 32 位口令码接入",
                             style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            color = HearthMuted
                         )
+                    }
 
-                        OutlinedTextField(
-                            value = phone,
-                            onValueChange = {
-                                phone = it
-                                localError = null
-                            },
-                            label = { Text("授权手机号") },
-                            placeholder = { Text("例如 13800138000") },
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
-                            modifier = Modifier.fillMaxWidth(),
-                            singleLine = true
+                    HearthField(
+                        value = phone,
+                        onValueChange = {
+                            phone = it
+                            localError = null
+                        },
+                        label = "授权手机号",
+                        placeholder = "例如 13800138000",
+                        keyboardType = KeyboardType.Phone
+                    )
+
+                    HearthField(
+                        value = passcode,
+                        onValueChange = {
+                            passcode = it
+                            localError = null
+                        },
+                        label = "32 位口令码",
+                        placeholder = "粘贴管理端或管理员发放的 32 位口令",
+                        monospace = true
+                    )
+
+                    HearthField(
+                        value = displayName,
+                        onValueChange = {
+                            displayName = it
+                            localError = null
+                        },
+                        label = "聊天昵称（首次加入必填，已注册可留空）",
+                        placeholder = "例如：爸爸、妈妈、外婆"
+                    )
+
+                    HearthField(
+                        value = password,
+                        onValueChange = {
+                            password = it
+                            localError = null
+                        },
+                        label = "登录密码（至少 4 位）",
+                        isPassword = true
+                    )
+
+                    localError?.let { msg ->
+                        Text(
+                            text = msg,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error
                         )
+                    }
 
-                        OutlinedTextField(
-                            value = passcode,
-                            onValueChange = {
-                                passcode = it
-                                localError = null
-                            },
-                            label = { Text("32 位口令码") },
-                            placeholder = { Text("粘贴管理端或管理员发放的 32 位口令码") },
-                            textStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace),
-                            modifier = Modifier.fillMaxWidth(),
-                            singleLine = true
-                        )
-
-                        OutlinedTextField(
-                            value = displayName,
-                            onValueChange = {
-                                displayName = it
-                                localError = null
-                            },
-                            label = { Text("聊天昵称（首次注册填写，已注册可留空）") },
-                            placeholder = { Text("例如：爸爸、妈妈、小宝") },
-                            modifier = Modifier.fillMaxWidth(),
-                            singleLine = true
-                        )
-
-                        OutlinedTextField(
-                            value = password,
-                            onValueChange = {
-                                password = it
-                                localError = null
-                            },
-                            label = { Text("登录密码（至少 4 位）") },
-                            visualTransformation = PasswordVisualTransformation(),
-                            modifier = Modifier.fillMaxWidth(),
-                            singleLine = true
-                        )
-
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(8.dp))
-                                .clickable { showAdvanced = !showAdvanced }
-                                .padding(vertical = 4.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
-                                text = "高级设置（管理端地址与连通测试）",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                            Icon(
-                                imageVector = if (showAdvanced) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-
-                        AnimatedVisibility(visible = showAdvanced) {
-                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                OutlinedTextField(
-                                    value = managerUrl,
-                                    onValueChange = { managerUrl = it },
-                                    label = { Text("管理端地址") },
-                                    modifier = Modifier.fillMaxWidth(),
-                                    singleLine = true
-                                )
-                                OutlinedButton(
-                                    onClick = { onTestManagerHealth(managerUrl) },
-                                    enabled = !state.loading,
-                                    modifier = Modifier.fillMaxWidth()
-                                ) {
-                                    Text("检测管理端状态 (/api/health)")
+                    Button(
+                        onClick = {
+                            val cleanPhone = HearthProtocol.normalizePhone(phone)
+                            val cleanPasscode = HearthProtocol.normalizePasscode(passcode)
+                            when {
+                                cleanPhone.length < 5 ->
+                                    localError = "请输入有效的授权手机号（至少 5 位）"
+                                cleanPasscode.length < 8 ->
+                                    localError = "请粘贴有效的 32 位口令码"
+                                password.length < 4 ->
+                                    localError = "登录密码至少 4 位"
+                                else -> {
+                                    localError = null
+                                    onConnectWithPasscode(
+                                        managerUrl,
+                                        cleanPhone,
+                                        cleanPasscode,
+                                        displayName,
+                                        password
+                                    )
                                 }
                             }
-                        }
-
-                        localError?.let { msg ->
-                            Text(
-                                text = msg,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.error
+                        },
+                        enabled = !state.loading,
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(52.dp)
+                    ) {
+                        if (state.loading) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(18.dp),
+                                strokeWidth = 2.dp,
+                                color = Color.White
                             )
+                            Spacer(modifier = Modifier.width(10.dp))
+                            Text("正在验证并切换家庭域名...", fontWeight = FontWeight.SemiBold)
+                        } else {
+                            Text("验证口令码并进入家庭", fontWeight = FontWeight.SemiBold)
                         }
+                    }
 
-                        Button(
-                            onClick = {
-                                val cleanPhone = HearthProtocol.normalizePhone(phone)
-                                val cleanPasscode = HearthProtocol.normalizePasscode(passcode)
-                                when {
-                                    cleanPhone.length < 5 ->
-                                        localError = "请输入有效的授权手机号（至少 5 位）"
-                                    cleanPasscode.length < 8 ->
-                                        localError = "请粘贴有效的 32 位口令码"
-                                    password.length < 4 ->
-                                        localError = "登录密码至少 4 位"
-                                    else -> {
-                                        localError = null
-                                        onConnectWithPasscode(
-                                            managerUrl,
-                                            cleanPhone,
-                                            cleanPasscode,
-                                            displayName,
-                                            password
-                                        )
-                                    }
-                                }
-                            },
-                            enabled = !state.loading,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(48.dp)
-                        ) {
-                            Icon(Icons.Default.Lock, contentDescription = null)
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text(if (state.loading) "验证并连接家庭中..." else "验证口令码并进入家庭")
+                    HorizontalDivider(color = HearthBorder)
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable { showAdvanced = !showAdvanced }
+                            .padding(vertical = 6.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "管理端地址与连通测试",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = HearthMuted
+                        )
+                        Icon(
+                            imageVector = if (showAdvanced) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                            contentDescription = null,
+                            tint = HearthMuted
+                        )
+                    }
+
+                    AnimatedVisibility(visible = showAdvanced) {
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            HearthField(
+                                value = managerUrl,
+                                onValueChange = { managerUrl = it },
+                                label = "管理端地址",
+                                monospace = true
+                            )
+                            OutlinedButton(
+                                onClick = { onTestManagerHealth(managerUrl) },
+                                enabled = !state.loading,
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(44.dp)
+                            ) {
+                                Text("检测管理端状态")
+                            }
                         }
                     }
                 }
@@ -438,13 +559,17 @@ private fun ConnectScreen(
                 item {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.End
+                        horizontalArrangement = Arrangement.Center
                     ) {
                         TextButton(
                             onClick = { showResetAllConfirm = true },
                             enabled = !state.loading
                         ) {
-                            Text("清除全部已保存家庭与密钥", color = MaterialTheme.colorScheme.error)
+                            Text(
+                                "清除本机保存的全部家庭账号",
+                                color = MaterialTheme.colorScheme.error,
+                                style = MaterialTheme.typography.bodySmall
+                            )
                         }
                     }
                 }
@@ -466,15 +591,13 @@ private fun ConnectScreen(
                     Text(
                         text = "账号：${target.displayName.ifBlank { target.phone }}",
                         style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        color = HearthMuted
                     )
-                    OutlinedTextField(
+                    HearthField(
                         value = reloginPassword,
                         onValueChange = { reloginPassword = it },
-                        label = { Text("请输入登录密码") },
-                        visualTransformation = PasswordVisualTransformation(),
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
+                        label = "输入登录密码",
+                        isPassword = true
                     )
                 }
             },
@@ -503,7 +626,7 @@ private fun ConnectScreen(
                 Text(
                     text = "此操作会清除本机保存的全部 ${state.savedAccounts.size} 个家庭账号、连接域名与本地会话密钥，确定继续吗？",
                     style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    color = HearthMuted
                 )
             },
             confirmButton = {
@@ -544,50 +667,84 @@ private fun RoomsScreen(
     val isAdmin = state.currentUser?.isAdmin == true
 
     Scaffold(
-        containerColor = MaterialTheme.colorScheme.background,
+        containerColor = HearthCanvas,
         topBar = {
-            TopAppBar(
-                colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.surface),
-                title = {
-                    Column(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(8.dp))
-                            .clickable { showAccountSwitcherDialog = true }
-                            .padding(vertical = 2.dp, horizontal = 2.dp)
-                    ) {
-                        Text(state.serverInfo?.familyName ?: "家庭频道", fontWeight = FontWeight.Bold)
-                        val roleBadge = if (isAdmin) "管理员" else "家庭成员"
-                        Text(
-                            text = "${state.currentUser?.displayName ?: ""} ($roleBadge) · " +
-                                (if (state.wsConnected) "实时已连接" else "正在重连") +
-                                if (state.savedAccounts.size > 1) " · 共${state.savedAccounts.size}个家" else "",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                },
-                actions = {
-                    if (isAdmin) {
-                        TextButton(onClick = onOpenAdminConsole) {
-                            Icon(Icons.Default.AdminPanelSettings, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text("授权")
+            Surface(color = HearthSurface, shadowElevation = 0.dp) {
+                Column {
+                    TopAppBar(
+                        colors = TopAppBarDefaults.topAppBarColors(containerColor = HearthSurface),
+                        title = {
+                            Column(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .clickable { showAccountSwitcherDialog = true }
+                                    .padding(vertical = 2.dp, horizontal = 4.dp)
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Text(
+                                        text = state.serverInfo?.familyName ?: "家庭频道",
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Icon(
+                                        imageVector = Icons.Default.SwapHoriz,
+                                        contentDescription = "切换家庭",
+                                        tint = HearthMuted,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                }
+                                val roleText = if (isAdmin) "管理员" else "家人"
+                                val connText = if (state.wsConnected) "已连接" else "重连中"
+                                Text(
+                                    text = "${state.currentUser?.displayName ?: ""} · $roleText · $connText",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = if (state.wsConnected) HearthMuted else Color(0xFFB45309),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        },
+                        actions = {
+                            if (isAdmin) {
+                                FilledTonalButton(
+                                    onClick = onOpenAdminConsole,
+                                    shape = RoundedCornerShape(12.dp),
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                    modifier = Modifier.padding(end = 4.dp)
+                                ) {
+                                    Icon(
+                                        Icons.Default.AdminPanelSettings,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text("授权", style = MaterialTheme.typography.labelLarge)
+                                }
+                            }
+                            IconButton(onClick = { showSecurityDialog = true }) {
+                                Icon(Icons.Default.Key, contentDescription = "修改密码与安全设置")
+                            }
+                            IconButton(onClick = onLogout) {
+                                Icon(Icons.AutoMirrored.Filled.ExitToApp, contentDescription = "退出当前登录")
+                            }
                         }
-                    }
-                    IconButton(onClick = { showAccountSwitcherDialog = true }) {
-                        Icon(Icons.Default.SwapHoriz, contentDescription = "切换家庭与账号")
-                    }
-                    IconButton(onClick = { showSecurityDialog = true }) {
-                        Icon(Icons.Default.Key, contentDescription = "修改密码与安全设置")
-                    }
-                    IconButton(onClick = onLogout) {
-                        Icon(Icons.AutoMirrored.Filled.ExitToApp, contentDescription = "退出当前登录")
-                    }
+                    )
+                    HorizontalDivider(color = HearthBorder)
                 }
-            )
+            }
         },
         floatingActionButton = {
-            FloatingActionButton(onClick = { showCreateDialog = true }) {
+            FloatingActionButton(
+                onClick = { showCreateDialog = true },
+                shape = RoundedCornerShape(16.dp),
+                containerColor = HearthAccent,
+                contentColor = Color.White
+            ) {
                 Icon(Icons.Default.Add, contentDescription = "新建家庭频道")
             }
         }
@@ -596,44 +753,63 @@ private fun RoomsScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding),
-            contentPadding = PaddingValues(16.dp),
+            contentPadding = PaddingValues(horizontal = 20.dp, vertical = 18.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             item {
                 val onlineNames = state.members.filter { it.online }.joinToString("、") { it.displayName }
                 Text(
-                    text = if (onlineNames.isNotBlank()) "在线家人: $onlineNames" else "暂无其他家人在线",
+                    text = if (onlineNames.isNotBlank()) "当前在线：$onlineNames" else "暂无其他家人在线",
                     style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    color = HearthMuted
                 )
             }
 
+            if (state.rooms.isEmpty()) {
+                item {
+                    HearthSheet {
+                        Text("还没有聊天频道", fontWeight = FontWeight.SemiBold, color = HearthInk)
+                        Text(
+                            text = "点击右下角 + 创建一个家庭频道开始加密对话。",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = HearthMuted
+                        )
+                    }
+                }
+            }
+
             items(state.rooms, key = { it.id }) { room ->
-                OutlinedCard(
-                    shape = RoundedCornerShape(16.dp),
+                Surface(
+                    shape = RoundedCornerShape(18.dp),
+                    color = HearthSurface,
+                    border = BorderStroke(1.dp, HearthBorder),
                     modifier = Modifier
                         .fillMaxWidth()
                         .clickable { onOpenRoom(room) }
                 ) {
                     Row(
-                        modifier = Modifier.padding(16.dp),
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 15.dp),
                         horizontalArrangement = Arrangement.spacedBy(14.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Box(
                             modifier = Modifier
-                                .size(42.dp)
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(MaterialTheme.colorScheme.primaryContainer),
+                                .size(44.dp)
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(HearthAccentSoft),
                             contentAlignment = Alignment.Center
                         ) {
                             Text(
                                 text = room.name.take(1),
+                                style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.onPrimaryContainer
+                                color = HearthAccent
                             )
                         }
-                        Column(modifier = Modifier.weight(1f)) {
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(3.dp)
+                        ) {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -643,6 +819,9 @@ private fun RoomsScreen(
                                     text = room.name,
                                     style = MaterialTheme.typography.titleMedium,
                                     fontWeight = FontWeight.SemiBold,
+                                    color = HearthInk,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
                                     modifier = Modifier.weight(1f)
                                 )
                                 room.lastMessageAt?.let { ts ->
@@ -653,19 +832,24 @@ private fun RoomsScreen(
                                         text = timeStr,
                                         fontFamily = FontFamily.Monospace,
                                         style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        color = HearthMuted
                                     )
                                 }
                             }
-                            if (room.description.isNotBlank()) {
-                                Spacer(modifier = Modifier.height(2.dp))
-                                Text(
-                                    text = room.description,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
+                            Text(
+                                text = room.description.ifBlank { "端到端加密家庭频道" },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = HearthMuted,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
                         }
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                            contentDescription = null,
+                            tint = HearthMuted.copy(alpha = 0.6f),
+                            modifier = Modifier.size(20.dp)
+                        )
                     }
                 }
             }
@@ -679,9 +863,9 @@ private fun RoomsScreen(
         var newPassphrase by remember(state.familyPassphrase) { mutableStateOf(state.familyPassphrase) }
         AlertDialog(
             onDismissRequest = { showSecurityDialog = false },
-            title = { Text("账号安全设置") },
+            title = { Text("账号安全设置", fontWeight = FontWeight.Bold) },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
                         SegmentedButton(
                             selected = securityTab == 0,
@@ -695,32 +879,29 @@ private fun RoomsScreen(
                         ) { Text("端到端密钥") }
                     }
                     if (securityTab == 0) {
-                        OutlinedTextField(
+                        HearthField(
                             value = currentPin,
                             onValueChange = { currentPin = it },
-                            label = { Text("当前登录密码") },
-                            visualTransformation = PasswordVisualTransformation(),
-                            singleLine = true
+                            label = "当前登录密码",
+                            isPassword = true
                         )
-                        OutlinedTextField(
+                        HearthField(
                             value = newPin,
                             onValueChange = { newPin = it },
-                            label = { Text("新登录密码（至少 4 位）") },
-                            visualTransformation = PasswordVisualTransformation(),
-                            singleLine = true
+                            label = "新登录密码（至少 4 位）",
+                            isPassword = true
                         )
                     } else {
                         Text(
-                            text = "本机端到端加密密钥在登录时自动从家庭后端同步；一般无需手动修改。",
+                            text = "登录时已自动从家庭后端同步密钥；仅当提示解密异常时需手动核对。",
                             style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            color = HearthMuted
                         )
-                        OutlinedTextField(
+                        HearthField(
                             value = newPassphrase,
                             onValueChange = { newPassphrase = it },
-                            label = { Text("端到端加密密钥（至少 4 位）") },
-                            visualTransformation = PasswordVisualTransformation(),
-                            singleLine = true
+                            label = "端到端加密密钥（至少 4 位）",
+                            isPassword = true
                         )
                     }
                 }
@@ -759,31 +940,22 @@ private fun RoomsScreen(
         var desc by remember { mutableStateOf("") }
         AlertDialog(
             onDismissRequest = { showCreateDialog = false },
-            title = { Text("新建家庭私密频道") },
+            title = { Text("新建家庭私密频道", fontWeight = FontWeight.Bold) },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(
-                        value = name,
-                        onValueChange = { name = it },
-                        label = { Text("频道名称") },
-                        singleLine = true
-                    )
-                    OutlinedTextField(
-                        value = desc,
-                        onValueChange = { desc = it },
-                        label = { Text("用途说明 (可选)") },
-                        singleLine = true
-                    )
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    HearthField(value = name, onValueChange = { name = it }, label = "频道名称", placeholder = "如：家庭相册通知")
+                    HearthField(value = desc, onValueChange = { desc = it }, label = "用途说明 (可选)")
                 }
             },
             confirmButton = {
-                TextButton(
+                Button(
                     onClick = {
                         if (name.isNotBlank()) {
                             onCreateRoom(name, desc)
                             showCreateDialog = false
                         }
-                    }
+                    },
+                    enabled = name.isNotBlank()
                 ) { Text("创建") }
             },
             dismissButton = {
@@ -797,20 +969,15 @@ private fun RoomsScreen(
             onDismissRequest = { showAccountSwitcherDialog = false },
             title = { Text("切换家庭与账号", fontWeight = FontWeight.Bold) },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text(
-                        text = "点击已保存的家庭即可切换，或点击下方按钮使用新口令码加入家庭。",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     if (state.savedAccounts.isEmpty()) {
                         Text(
                             text = "暂无其他已保存的家庭账号",
                             style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            color = HearthMuted
                         )
                     } else {
-                        state.savedAccounts.forEach { account ->
+                        state.savedAccounts.forEachIndexed { idx, account ->
                             SavedAccountRow(
                                 account = account,
                                 isCurrent = account.accountKey == state.activeAccountKey,
@@ -826,6 +993,9 @@ private fun RoomsScreen(
                                 },
                                 onRemove = { onRemoveAccount(account.accountKey) }
                             )
+                            if (idx < state.savedAccounts.lastIndex) {
+                                HorizontalDivider(color = HearthBorder)
+                            }
                         }
                     }
                 }
@@ -843,9 +1013,7 @@ private fun RoomsScreen(
                 }
             },
             dismissButton = {
-                TextButton(onClick = { showAccountSwitcherDialog = false }) {
-                    Text("关闭")
-                }
+                TextButton(onClick = { showAccountSwitcherDialog = false }) { Text("关闭") }
             }
         )
     }
@@ -855,13 +1023,11 @@ private fun RoomsScreen(
             onDismissRequest = { reloginTarget = null },
             title = { Text("重新登录 ${target.familyName.ifBlank { target.serverUrl }}", fontWeight = FontWeight.Bold) },
             text = {
-                OutlinedTextField(
+                HearthField(
                     value = reloginPassword,
                     onValueChange = { reloginPassword = it },
-                    label = { Text("请输入登录密码") },
-                    visualTransformation = PasswordVisualTransformation(),
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
+                    label = "登录密码",
+                    isPassword = true
                 )
             },
             confirmButton = {
@@ -894,77 +1060,64 @@ private fun SavedAccountRow(
         account.expectedFamilyId.ifBlank { account.serverUrl }
     }
     val memberLabel = buildString {
-        append(account.displayName.ifBlank { account.phone.ifBlank { "待完成登录" } })
-        if (account.roleLabel.isNotBlank()) append(" · ${account.roleLabel}")
-        if (account.isAdmin) append(" (管理员)")
-        if (account.token.isBlank()) append(" · 需验证密码")
+        append(account.displayName.ifBlank { account.phone.ifBlank { "待登录" } })
+        if (account.isAdmin) append(" · 管理员") else if (account.roleLabel.isNotBlank()) append(" · ${account.roleLabel}")
+        if (account.token.isBlank()) append(" · 需密码重登")
     }
-    OutlinedCard(
-        shape = RoundedCornerShape(14.dp),
-        border = BorderStroke(
-            width = if (isCurrent) 1.5.dp else 1.dp,
-            color = if (isCurrent) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline
-        ),
+    Row(
         modifier = Modifier
             .fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
             .clickable(enabled = enabled, onClick = onSelect)
+            .padding(vertical = 10.dp, horizontal = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        Row(
+        Box(
             modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                .size(38.dp)
+                .clip(RoundedCornerShape(10.dp))
+                .background(if (isCurrent) HearthAccent else HearthInset),
+            contentAlignment = Alignment.Center
         ) {
-            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    Text(
-                        text = familyTitle,
-                        fontWeight = FontWeight.SemiBold,
-                        style = MaterialTheme.typography.bodyMedium
-                    )
-                    if (isCurrent) {
-                        Text(
-                            text = "当前",
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.primary
-                        )
-                    }
-                }
-                Text(
-                    text = memberLabel,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                Text(
-                    text = account.serverUrl,
-                    fontFamily = FontFamily.Monospace,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
             if (isCurrent) {
                 Icon(
-                    imageVector = Icons.Default.CheckCircle,
-                    contentDescription = "当前家庭",
-                    tint = MaterialTheme.colorScheme.primary,
+                    imageVector = Icons.Default.Check,
+                    contentDescription = "当前",
+                    tint = Color.White,
                     modifier = Modifier.size(18.dp)
                 )
-            }
-            IconButton(
-                onClick = onRemove,
-                enabled = enabled
-            ) {
-                Icon(
-                    imageVector = Icons.Default.Delete,
-                    contentDescription = "移除账号",
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+            } else {
+                Text(
+                    text = familyTitle.take(1),
+                    fontWeight = FontWeight.Bold,
+                    color = HearthInk
                 )
             }
+        }
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(
+                text = familyTitle,
+                fontWeight = FontWeight.SemiBold,
+                style = MaterialTheme.typography.bodyMedium,
+                color = if (isCurrent) HearthAccent else HearthInk,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = memberLabel,
+                style = MaterialTheme.typography.bodySmall,
+                color = HearthMuted,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+        IconButton(onClick = onRemove, enabled = enabled) {
+            Icon(
+                imageVector = Icons.Default.Delete,
+                contentDescription = "移除账号",
+                tint = HearthMuted.copy(alpha = 0.7f)
+            )
         }
     }
 }
@@ -991,310 +1144,303 @@ private fun AdminConsoleScreen(
     var newPinInput by remember { mutableStateOf("") }
 
     Scaffold(
-        containerColor = MaterialTheme.colorScheme.background,
+        containerColor = HearthCanvas,
         topBar = {
-            TopAppBar(
-                colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.surface),
-                navigationIcon = {
-                    IconButton(onClick = onBack) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回频道")
-                    }
-                },
-                title = {
-                    Column {
-                        Text("管理员成员授权中心", fontWeight = FontWeight.Bold)
-                        Text(
-                            text = "仅家庭管理员可见 · 生成成员专属 32 位口令码并同步管理端",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                },
-                actions = {
-                    IconButton(onClick = onRefresh, enabled = !state.loading) {
-                        Icon(Icons.Default.Refresh, contentDescription = "刷新成员与白名单")
-                    }
+            Surface(color = HearthSurface) {
+                Column {
+                    TopAppBar(
+                        colors = TopAppBarDefaults.topAppBarColors(containerColor = HearthSurface),
+                        navigationIcon = {
+                            IconButton(onClick = onBack) {
+                                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回频道")
+                            }
+                        },
+                        title = {
+                            Column {
+                                Text("家庭授权管理", fontWeight = FontWeight.Bold)
+                                Text(
+                                    text = "生成成员专属 32 位口令码并同步管理端",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = HearthMuted
+                                )
+                            }
+                        },
+                        actions = {
+                            IconButton(onClick = onRefresh, enabled = !state.loading) {
+                                Icon(Icons.Default.Refresh, contentDescription = "刷新成员与白名单")
+                            }
+                        }
+                    )
+                    HorizontalDivider(color = HearthBorder)
                 }
-            )
+            }
         }
     ) { innerPadding ->
         LazyColumn(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(innerPadding)
-                .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp)
+                .padding(innerPadding),
+            contentPadding = PaddingValues(20.dp),
+            verticalArrangement = Arrangement.spacedBy(18.dp)
         ) {
             if (overview != null) {
                 item {
                     Surface(
-                        shape = RoundedCornerShape(16.dp),
-                        color = Color(0xFF0F172A),
+                        shape = RoundedCornerShape(20.dp),
+                        color = HearthDarkHero,
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Column(
+                            modifier = Modifier.padding(20.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
                             Text(
-                                text = "${overview.familyName} · 管理员控制台",
-                                style = MaterialTheme.typography.titleSmall,
+                                text = overview.familyName,
+                                style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.Bold,
-                                color = Color(0xFF5EEAD4)
-                            )
-                            Text(
-                                text = "专属公网域名：${state.serverUrl}",
-                                fontFamily = FontFamily.Monospace,
-                                style = MaterialTheme.typography.bodySmall,
                                 color = Color.White
                             )
                             Text(
-                                text = "家庭 ID：${overview.familyId}",
+                                text = state.serverUrl,
                                 fontFamily = FontFamily.Monospace,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = Color(0xFF94A3B8)
-                            )
-                            Text(
-                                text = "成员 ${overview.memberCount} · 已授权 ${overview.authorizedPhones.size} · 频道 ${overview.roomCount} · 密文 ${overview.messageCount}",
                                 style = MaterialTheme.typography.bodySmall,
-                                color = Color(0xFFCBD5E1)
+                                color = Color(0xFF93C5FD)
                             )
-                        }
-                    }
-                }
-
-                item {
-                    OutlinedCard(shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth()) {
-                        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                            Text("授权家庭成员手机号并生成 32 位口令码", fontWeight = FontWeight.SemiBold)
-                            Text(
-                                text = "为每位家人生成独立 32 位口令码（与管理员口令完全隔离），自动保存至家庭后端并同步到管理端。把「手机号 + 口令码」发给家人即可注册登录。",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-
-                            OutlinedTextField(
-                                value = authPhoneInput,
-                                onValueChange = { authPhoneInput = it },
-                                label = { Text("家人手机号") },
-                                placeholder = { Text("例如 13612345678") },
-                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
-                                singleLine = true,
-                                modifier = Modifier.fillMaxWidth()
-                            )
-                            OutlinedTextField(
-                                value = authNoteInput,
-                                onValueChange = { authNoteInput = it },
-                                label = { Text("成员称呼备注（可选，如 妈妈）") },
-                                singleLine = true,
-                                modifier = Modifier.fillMaxWidth()
-                            )
-                            Button(
-                                onClick = {
-                                    val clean = HearthProtocol.normalizePhone(authPhoneInput)
-                                    if (clean.length >= 5) {
-                                        onAuthorizePhone(clean, authNoteInput.trim())
-                                        authPhoneInput = ""
-                                        authNoteInput = ""
-                                    }
-                                },
-                                enabled = !state.loading && HearthProtocol.normalizePhone(authPhoneInput).length >= 5,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(46.dp)
+                            HorizontalDivider(color = Color(0xFF1F2937))
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween
                             ) {
-                                Icon(Icons.Default.PersonAdd, contentDescription = null, modifier = Modifier.size(18.dp))
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text("授权并生成 32 位口令码")
-                            }
-
-                            state.latestAuthorizedPhone?.let { latest ->
-                                Surface(
-                                    shape = RoundedCornerShape(14.dp),
-                                    color = Color(0xFFF0FDF4),
-                                    border = BorderStroke(1.dp, Color(0xFF86EFAC)),
-                                    modifier = Modifier.fillMaxWidth()
-                                ) {
-                                    Column(
-                                        modifier = Modifier.padding(14.dp),
-                                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                                    ) {
-                                        Row(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            horizontalArrangement = Arrangement.SpaceBetween,
-                                            verticalAlignment = Alignment.CenterVertically
-                                        ) {
-                                            Text(
-                                                text = "最新生成：${latest.phone}",
-                                                fontWeight = FontWeight.Bold,
-                                                color = Color(0xFF166534)
-                                            )
-                                            Text(
-                                                text = if (latest.syncedToManager) "已同步管理端" else "待同步管理端",
-                                                style = MaterialTheme.typography.labelSmall,
-                                                fontWeight = FontWeight.SemiBold,
-                                                color = if (latest.syncedToManager) Color(0xFF15803D) else Color(0xFFB45309)
-                                            )
-                                        }
-                                        Text(
-                                            text = latest.passcode,
-                                            fontFamily = FontFamily.Monospace,
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = Color(0xFF0F172A)
-                                        )
-                                        Row(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                        ) {
-                                            OutlinedButton(
-                                                onClick = {
-                                                    val copyText = "手机号：${latest.phone}\n32位口令码：${latest.passcode}"
-                                                    clipboard.setText(AnnotatedString(copyText))
-                                                },
-                                                modifier = Modifier.weight(1f)
-                                            ) {
-                                                Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
-                                                Spacer(modifier = Modifier.width(6.dp))
-                                                Text("复制手机号+口令码")
-                                            }
-                                            if (!latest.syncedToManager) {
-                                                OutlinedButton(
-                                                    onClick = { onResyncPhone(latest.phone) },
-                                                    enabled = !state.loading
-                                                ) {
-                                                    Text("重新同步")
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-
-                            if (overview.authorizedPhones.isNotEmpty()) {
-                                HorizontalDivider()
-                                Text(
-                                    text = "已授权成员白名单 (${overview.authorizedPhones.size})",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    fontWeight = FontWeight.SemiBold
-                                )
-                                val normAdminPhone = HearthProtocol.normalizePhone(
-                                    state.serverInfo?.authorizedAdminAccount.orEmpty()
-                                )
-                                overview.authorizedPhones.forEach { entry ->
-                                    val isAdminPhone = normAdminPhone.isNotBlank() &&
-                                        HearthProtocol.normalizePhone(entry.phone) == normAdminPhone
-                                    Surface(
-                                        shape = RoundedCornerShape(12.dp),
-                                        color = MaterialTheme.colorScheme.surfaceVariant,
-                                        modifier = Modifier.fillMaxWidth()
-                                    ) {
-                                        Row(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .padding(12.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.SpaceBetween
-                                        ) {
-                                            Column(
-                                                modifier = Modifier.weight(1f),
-                                                verticalArrangement = Arrangement.spacedBy(3.dp)
-                                            ) {
-                                                Row(
-                                                    verticalAlignment = Alignment.CenterVertically,
-                                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                                ) {
-                                                    Text(
-                                                        text = if (isAdminPhone) "${entry.phone}（管理员）" else entry.phone,
-                                                        fontFamily = FontFamily.Monospace,
-                                                        fontWeight = FontWeight.SemiBold
-                                                    )
-                                                    if (!isAdminPhone) {
-                                                        Text(
-                                                            text = if (entry.syncedToManager) "已同步管理端" else "待同步",
-                                                            style = MaterialTheme.typography.labelSmall,
-                                                            color = if (entry.syncedToManager) Color(0xFF15803D) else Color(0xFFB45309)
-                                                        )
-                                                    }
-                                                }
-                                                val noteText = if (entry.note.isNotBlank()) "${entry.note} · " else ""
-                                                val statusText = if (!entry.usedByDisplayName.isNullOrBlank()) {
-                                                    "已绑定昵称：${entry.usedByDisplayName}"
-                                                } else {
-                                                    "待家人首次登录激活"
-                                                }
-                                                Text(
-                                                    text = "$noteText$statusText",
-                                                    style = MaterialTheme.typography.bodySmall,
-                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                                )
-                                                if (!isAdminPhone && entry.passcode.isNotBlank()) {
-                                                    Text(
-                                                        text = "口令：${entry.passcode}",
-                                                        fontFamily = FontFamily.Monospace,
-                                                        style = MaterialTheme.typography.labelSmall,
-                                                        color = MaterialTheme.colorScheme.onSurface
-                                                    )
-                                                }
-                                            }
-                                            if (!isAdminPhone) {
-                                                Row {
-                                                    if (entry.passcode.isNotBlank()) {
-                                                        IconButton(
-                                                            onClick = {
-                                                                val copyText = "手机号：${entry.phone}\n32位口令码：${entry.passcode}"
-                                                                clipboard.setText(AnnotatedString(copyText))
-                                                            }
-                                                        ) {
-                                                            Icon(
-                                                                Icons.Default.ContentCopy,
-                                                                contentDescription = "复制成员手机号与口令码"
-                                                            )
-                                                        }
-                                                    }
-                                                    if (!entry.syncedToManager) {
-                                                        IconButton(
-                                                            onClick = { onResyncPhone(entry.phone) },
-                                                            enabled = !state.loading
-                                                        ) {
-                                                            Icon(
-                                                                Icons.Default.Refresh,
-                                                                contentDescription = "重新同步管理端",
-                                                                tint = Color(0xFFB45309)
-                                                            )
-                                                        }
-                                                    }
-                                                    IconButton(
-                                                        onClick = { onRevokeAuthorizedPhone(entry.phone) },
-                                                        enabled = !state.loading
-                                                    ) {
-                                                        Icon(
-                                                            Icons.Default.Delete,
-                                                            contentDescription = "撤销手机号授权",
-                                                            tint = MaterialTheme.colorScheme.error
-                                                        )
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
+                                Text("成员 ${overview.memberCount}", style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace, color = Color(0xFFD1D5DB))
+                                Text("授权 ${overview.authorizedPhones.size}", style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace, color = Color(0xFFD1D5DB))
+                                Text("频道 ${overview.roomCount}", style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace, color = Color(0xFFD1D5DB))
+                                Text("密文 ${overview.messageCount}", style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace, color = Color(0xFFD1D5DB))
                             }
                         }
                     }
                 }
 
                 item {
-                    OutlinedCard(shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth()) {
-                        Row(
+                    HearthSheet {
+                        Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                            Text("授权新成员手机号", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                            Text(
+                                text = "每位家人分配独立 32 位口令码（与管理员口令隔离），保存后自动同步管理端。",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = HearthMuted
+                            )
+                        }
+
+                        HearthField(
+                            value = authPhoneInput,
+                            onValueChange = { authPhoneInput = it },
+                            label = "家人手机号",
+                            placeholder = "例如 13612345678",
+                            keyboardType = KeyboardType.Phone
+                        )
+                        HearthField(
+                            value = authNoteInput,
+                            onValueChange = { authNoteInput = it },
+                            label = "成员备注（可选，如 妈妈）"
+                        )
+
+                        Button(
+                            onClick = {
+                                val clean = HearthProtocol.normalizePhone(authPhoneInput)
+                                if (clean.length >= 5) {
+                                    onAuthorizePhone(clean, authNoteInput.trim())
+                                    authPhoneInput = ""
+                                    authNoteInput = ""
+                                }
+                            },
+                            enabled = !state.loading && HearthProtocol.normalizePhone(authPhoneInput).length >= 5,
+                            shape = RoundedCornerShape(14.dp),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(16.dp),
+                                .height(50.dp)
+                        ) {
+                            Icon(Icons.Default.PersonAdd, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text("生成 32 位口令码并同步", fontWeight = FontWeight.SemiBold)
+                        }
+
+                        state.latestAuthorizedPhone?.let { latest ->
+                            Surface(
+                                shape = RoundedCornerShape(14.dp),
+                                color = Color(0xFFECFDF5),
+                                border = BorderStroke(1.dp, Color(0xFFA7F3D0)),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(14.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            text = "新口令 · ${latest.phone}",
+                                            fontWeight = FontWeight.Bold,
+                                            color = Color(0xFF065F46)
+                                        )
+                                        Text(
+                                            text = if (latest.syncedToManager) "已同步管理端" else "待同步管理端",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = if (latest.syncedToManager) Color(0xFF15803D) else Color(0xFFB45309)
+                                        )
+                                    }
+                                    Text(
+                                        text = latest.passcode,
+                                        fontFamily = FontFamily.Monospace,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = HearthInk
+                                    )
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        OutlinedButton(
+                                            onClick = {
+                                                clipboard.setText(
+                                                    AnnotatedString("手机号：${latest.phone}\n32位口令码：${latest.passcode}")
+                                                )
+                                            },
+                                            shape = RoundedCornerShape(12.dp),
+                                            modifier = Modifier.weight(1f)
+                                        ) {
+                                            Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+                                            Spacer(modifier = Modifier.width(6.dp))
+                                            Text("复制账号与口令")
+                                        }
+                                        if (!latest.syncedToManager) {
+                                            OutlinedButton(
+                                                onClick = { onResyncPhone(latest.phone) },
+                                                enabled = !state.loading,
+                                                shape = RoundedCornerShape(12.dp)
+                                            ) { Text("重试同步") }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        if (overview.authorizedPhones.isNotEmpty()) {
+                            HorizontalDivider(color = HearthBorder)
+                            Text(
+                                text = "授权白名单（${overview.authorizedPhones.size}）",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            val normAdminPhone = HearthProtocol.normalizePhone(
+                                state.serverInfo?.authorizedAdminAccount.orEmpty()
+                            )
+                            Column {
+                                overview.authorizedPhones.forEachIndexed { idx, entry ->
+                                    val isAdminPhone = normAdminPhone.isNotBlank() &&
+                                        HearthProtocol.normalizePhone(entry.phone) == normAdminPhone
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(vertical = 10.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Column(
+                                            modifier = Modifier.weight(1f),
+                                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                                        ) {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                            ) {
+                                                Text(
+                                                    text = if (isAdminPhone) "${entry.phone}（管理员）" else entry.phone,
+                                                    fontFamily = FontFamily.Monospace,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    color = HearthInk
+                                                )
+                                                if (!isAdminPhone) {
+                                                    Text(
+                                                        text = if (entry.syncedToManager) "已同步" else "未同步",
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = if (entry.syncedToManager) Color(0xFF15803D) else Color(0xFFB45309)
+                                                    )
+                                                }
+                                            }
+                                            val noteText = if (entry.note.isNotBlank()) "${entry.note} · " else ""
+                                            val statusText = if (!entry.usedByDisplayName.isNullOrBlank()) {
+                                                "已激活：${entry.usedByDisplayName}"
+                                            } else {
+                                                "待成员首次注册"
+                                            }
+                                            Text(
+                                                text = "$noteText$statusText",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = HearthMuted
+                                            )
+                                            if (!isAdminPhone && entry.passcode.isNotBlank()) {
+                                                Text(
+                                                    text = entry.passcode,
+                                                    fontFamily = FontFamily.Monospace,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = HearthMuted,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            }
+                                        }
+                                        if (!isAdminPhone) {
+                                            Row {
+                                                if (entry.passcode.isNotBlank()) {
+                                                    IconButton(
+                                                        onClick = {
+                                                            clipboard.setText(
+                                                                AnnotatedString("手机号：${entry.phone}\n32位口令码：${entry.passcode}")
+                                                            )
+                                                        }
+                                                    ) {
+                                                        Icon(Icons.Default.ContentCopy, contentDescription = "复制口令", tint = HearthMuted)
+                                                    }
+                                                }
+                                                if (!entry.syncedToManager) {
+                                                    IconButton(
+                                                        onClick = { onResyncPhone(entry.phone) },
+                                                        enabled = !state.loading
+                                                    ) {
+                                                        Icon(Icons.Default.Refresh, contentDescription = "重试同步", tint = Color(0xFFB45309))
+                                                    }
+                                                }
+                                                IconButton(
+                                                    onClick = { onRevokeAuthorizedPhone(entry.phone) },
+                                                    enabled = !state.loading
+                                                ) {
+                                                    Icon(Icons.Default.Delete, contentDescription = "撤销授权", tint = MaterialTheme.colorScheme.error)
+                                                }
+                                            }
+                                        }
+                                    }
+                                    if (idx < overview.authorizedPhones.lastIndex) {
+                                        HorizontalDivider(color = HearthBorder)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                item {
+                    HearthSheet {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
                             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                Text("锁定新成员加入", fontWeight = FontWeight.SemiBold)
+                                Text("锁定新成员加入", fontWeight = FontWeight.SemiBold, color = HearthInk)
                                 Text(
-                                    text = "家人全部进群后建议开启，锁定期间即使已有口令码的未注册手机号也无法新注册",
+                                    text = "全员到齐后开启，锁定期间仅允许已注册成员登录",
                                     style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    color = HearthMuted
                                 )
                             }
                             Switch(
@@ -1303,56 +1449,60 @@ private fun AdminConsoleScreen(
                                 enabled = !state.loading
                             )
                         }
-                    }
-                }
-            }
 
-            item {
-                Text(
-                    text = "家庭成员管理 (${state.members.size})",
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.SemiBold
-                )
-            }
-
-            items(state.members, key = { it.id }) { member ->
-                val isSelf = member.id == state.currentUser?.id
-                OutlinedCard(shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth()) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(14.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
+                        if (state.members.isNotEmpty()) {
+                            HorizontalDivider(color = HearthBorder)
                             Text(
-                                text = member.displayName + if (member.isAdmin) " (管理员)" else "",
+                                text = "已加入家庭成员（${state.members.size}）",
+                                style = MaterialTheme.typography.titleSmall,
                                 fontWeight = FontWeight.SemiBold
                             )
-                            val phonePart = if (member.phone.isNotBlank()) " · ${member.phone}" else ""
-                            Text(
-                                text = "${member.roleLabel}$phonePart · " + if (member.online) "在线" else "离线",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                        Row {
-                            IconButton(
-                                onClick = {
-                                    resettingMember = member
-                                    newPinInput = ""
-                                }
-                            ) {
-                                Icon(Icons.Default.LockReset, contentDescription = "重置登录密码")
-                            }
-                            if (!isSelf && !member.isAdmin) {
-                                IconButton(onClick = { deletingMember = member }) {
-                                    Icon(
-                                        Icons.Default.Delete,
-                                        contentDescription = "移除成员",
-                                        tint = MaterialTheme.colorScheme.error
-                                    )
+                            Column {
+                                state.members.forEachIndexed { idx, member ->
+                                    val isSelf = member.id == state.currentUser?.id
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(vertical = 10.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = member.displayName + if (member.isAdmin) " · 管理员" else "",
+                                                fontWeight = FontWeight.Medium,
+                                                color = HearthInk
+                                            )
+                                            val phonePart = if (member.phone.isNotBlank()) " · ${member.phone}" else ""
+                                            Text(
+                                                text = "${member.roleLabel}$phonePart · " + if (member.online) "在线" else "离线",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = HearthMuted
+                                            )
+                                        }
+                                        Row {
+                                            IconButton(
+                                                onClick = {
+                                                    resettingMember = member
+                                                    newPinInput = ""
+                                                }
+                                            ) {
+                                                Icon(Icons.Default.LockReset, contentDescription = "重置登录密码", tint = HearthMuted)
+                                            }
+                                            if (!isSelf && !member.isAdmin) {
+                                                IconButton(onClick = { deletingMember = member }) {
+                                                    Icon(
+                                                        Icons.Default.Delete,
+                                                        contentDescription = "移除成员",
+                                                        tint = MaterialTheme.colorScheme.error
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                    if (idx < state.members.lastIndex) {
+                                        HorizontalDivider(color = HearthBorder)
+                                    }
                                 }
                             }
                         }
@@ -1365,18 +1515,17 @@ private fun AdminConsoleScreen(
     resettingMember?.let { member ->
         AlertDialog(
             onDismissRequest = { resettingMember = null },
-            title = { Text("重置「${member.displayName}」的登录密码") },
+            title = { Text("重置「${member.displayName}」的登录密码", fontWeight = FontWeight.Bold) },
             text = {
-                OutlinedTextField(
+                HearthField(
                     value = newPinInput,
                     onValueChange = { newPinInput = it },
-                    label = { Text("新登录密码（至少 4 位）") },
-                    visualTransformation = PasswordVisualTransformation(),
-                    singleLine = true
+                    label = "新登录密码（至少 4 位）",
+                    isPassword = true
                 )
             },
             confirmButton = {
-                TextButton(
+                Button(
                     onClick = {
                         onResetMemberPin(member.id, newPinInput)
                         resettingMember = null
@@ -1394,8 +1543,14 @@ private fun AdminConsoleScreen(
     deletingMember?.let { member ->
         AlertDialog(
             onDismissRequest = { deletingMember = null },
-            title = { Text("移除家庭成员「${member.displayName}」？") },
-            text = { Text("移除后该成员将立即下线，同时从后端和管理端撤销其授权口令。", style = MaterialTheme.typography.bodySmall) },
+            title = { Text("移除家庭成员「${member.displayName}」？", fontWeight = FontWeight.Bold) },
+            text = {
+                Text(
+                    "移除后该成员将立即下线，同时从后端和管理端撤销其授权口令。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = HearthMuted
+                )
+            },
             confirmButton = {
                 TextButton(
                     onClick = {
@@ -1432,31 +1587,41 @@ private fun ChatScreen(
     }
 
     Scaffold(
-        containerColor = MaterialTheme.colorScheme.background,
+        containerColor = HearthCanvas,
         topBar = {
-            TopAppBar(
-                colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.surface),
-                navigationIcon = {
-                    IconButton(onClick = onBack) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回")
-                    }
-                },
-                title = {
-                    Column {
-                        Text(state.activeRoom?.name ?: "聊天", fontWeight = FontWeight.Bold)
-                        Text(
-                            "AES-256-GCM 端到端加密",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                },
-                actions = {
-                    IconButton(onClick = { showPassphraseDialog = true }) {
-                        Icon(Icons.Default.Key, contentDescription = "端到端密钥设置")
-                    }
+            Surface(color = HearthSurface) {
+                Column {
+                    TopAppBar(
+                        colors = TopAppBarDefaults.topAppBarColors(containerColor = HearthSurface),
+                        navigationIcon = {
+                            IconButton(onClick = onBack) {
+                                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回")
+                            }
+                        },
+                        title = {
+                            Column {
+                                Text(
+                                    state.activeRoom?.name ?: "聊天",
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    "端到端加密 · ${if (state.wsConnected) "实时在线" else "重连中"}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = HearthMuted
+                                )
+                            }
+                        },
+                        actions = {
+                            IconButton(onClick = { showPassphraseDialog = true }) {
+                                Icon(Icons.Default.Key, contentDescription = "端到端密钥设置")
+                            }
+                        }
+                    )
+                    HorizontalDivider(color = HearthBorder)
                 }
-            )
+            }
         }
     ) { innerPadding ->
         Column(
@@ -1466,38 +1631,40 @@ private fun ChatScreen(
         ) {
             if (hasDecryptError) {
                 Surface(
-                    color = Color(0xFFFEF3C7),
+                    color = Color(0xFFFFFBEB),
                     modifier = Modifier
                         .fillMaxWidth()
                         .clickable { showPassphraseDialog = true }
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            text = "部分消息提示解密失败，可能是本机端到端密钥不同步。",
+                            text = "部分历史消息无法解密，点击核对本机加密密钥。",
                             style = MaterialTheme.typography.bodySmall,
                             color = Color(0xFF92400E),
                             modifier = Modifier.weight(1f)
                         )
                         Text(
-                            text = "设置密钥",
+                            text = "核对密钥",
                             style = MaterialTheme.typography.labelMedium,
                             fontWeight = FontWeight.Bold,
                             color = Color(0xFFB45309)
                         )
                     }
                 }
+                HorizontalDivider(color = Color(0xFFFDE68A))
             }
+
             LazyColumn(
                 state = listState,
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth(),
-                contentPadding = PaddingValues(16.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 18.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
                 items(state.messages, key = { it.id }) { msg ->
                     MessageBubble(
@@ -1507,35 +1674,46 @@ private fun ChatScreen(
                 }
             }
 
-            HorizontalDivider()
-            Surface(color = MaterialTheme.colorScheme.surface) {
+            HorizontalDivider(color = HearthBorder)
+            Surface(color = HearthSurface) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = 10.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.Bottom
                 ) {
                     OutlinedTextField(
                         value = draft,
                         onValueChange = { draft = it },
-                        placeholder = { Text("输入家庭加密消息...") },
+                        placeholder = { Text("输入家庭加密消息...", color = HearthMuted.copy(alpha = 0.7f)) },
                         modifier = Modifier.weight(1f),
-                        shape = RoundedCornerShape(14.dp),
-                        maxLines = 3
+                        shape = RoundedCornerShape(22.dp),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = HearthAccent,
+                            unfocusedBorderColor = HearthBorder,
+                            focusedContainerColor = HearthCanvas,
+                            unfocusedContainerColor = HearthCanvas
+                        ),
+                        maxLines = 4
                     )
-                    IconButton(
-                        onClick = {
-                            if (draft.isNotBlank()) {
+                    val canSend = draft.isNotBlank()
+                    Box(
+                        modifier = Modifier
+                            .size(48.dp)
+                            .clip(CircleShape)
+                            .background(if (canSend) HearthAccent else HearthInset)
+                            .clickable(enabled = canSend) {
                                 onSend(draft)
                                 draft = ""
-                            }
-                        }
+                            },
+                        contentAlignment = Alignment.Center
                     ) {
                         Icon(
                             Icons.AutoMirrored.Filled.Send,
                             contentDescription = "发送",
-                            tint = MaterialTheme.colorScheme.primary
+                            tint = if (canSend) Color.White else HearthMuted,
+                            modifier = Modifier.size(20.dp)
                         )
                     }
                 }
@@ -1547,25 +1725,24 @@ private fun ChatScreen(
         var newPassphrase by remember(state.familyPassphrase) { mutableStateOf(state.familyPassphrase) }
         AlertDialog(
             onDismissRequest = { showPassphraseDialog = false },
-            title = { Text("更新本机端到端加密密钥") },
+            title = { Text("端到端加密密钥", fontWeight = FontWeight.Bold) },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(
                         text = "登录时系统已自动同步密钥，仅在异常解密失败时才需手动核对更新。",
                         style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        color = HearthMuted
                     )
-                    OutlinedTextField(
+                    HearthField(
                         value = newPassphrase,
                         onValueChange = { newPassphrase = it },
-                        label = { Text("端到端加密密钥") },
-                        visualTransformation = PasswordVisualTransformation(),
-                        singleLine = true
+                        label = "端到端加密密钥",
+                        isPassword = true
                     )
                 }
             },
             confirmButton = {
-                TextButton(
+                Button(
                     onClick = {
                         if (newPassphrase.trim().length >= 4) {
                             onUpdatePassphrase(newPassphrase)
@@ -1593,16 +1770,16 @@ private fun MessageBubble(message: DecryptedMessage, isMine: Boolean) {
         if (!isMine) {
             Box(
                 modifier = Modifier
-                    .size(32.dp)
-                    .clip(CircleShape)
-                    .background(MaterialTheme.colorScheme.primaryContainer),
+                    .size(34.dp)
+                    .clip(RoundedCornerShape(11.dp))
+                    .background(HearthAccentSoft),
                 contentAlignment = Alignment.Center
             ) {
                 Text(
                     text = message.senderName.take(1),
                     style = MaterialTheme.typography.labelMedium,
                     fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.onPrimaryContainer
+                    color = HearthAccent
                 )
             }
             Spacer(modifier = Modifier.width(8.dp))
@@ -1610,27 +1787,31 @@ private fun MessageBubble(message: DecryptedMessage, isMine: Boolean) {
 
         Column(horizontalAlignment = if (isMine) Alignment.End else Alignment.Start) {
             Text(
-                text = "${message.senderName} (${message.senderRole}) · ${timeFormat.format(Date(message.createdAt))}",
+                text = "${message.senderName} · ${message.senderRole} · ${timeFormat.format(Date(message.createdAt))}",
                 style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
+                color = HearthMuted
             )
-            Spacer(modifier = Modifier.height(3.dp))
+            Spacer(modifier = Modifier.height(4.dp))
             Surface(
-                shape = RoundedCornerShape(16.dp),
+                shape = if (isMine) {
+                    RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp, bottomStart = 18.dp, bottomEnd = 4.dp)
+                } else {
+                    RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp, bottomStart = 4.dp, bottomEnd = 18.dp)
+                },
                 color = when {
                     message.decryptFailed -> MaterialTheme.colorScheme.errorContainer
-                    isMine -> MaterialTheme.colorScheme.primary
-                    else -> MaterialTheme.colorScheme.surface
+                    isMine -> HearthAccent
+                    else -> HearthSurface
                 },
                 border = if (!isMine && !message.decryptFailed) {
-                    BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
+                    BorderStroke(1.dp, HearthBorder)
                 } else null,
-                modifier = Modifier.widthIn(max = 280.dp)
+                modifier = Modifier.widthIn(max = 285.dp)
             ) {
                 Text(
                     text = message.text,
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                    color = if (isMine && !message.decryptFailed) Color.White else MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.padding(horizontal = 15.dp, vertical = 11.dp),
+                    color = if (isMine && !message.decryptFailed) Color.White else HearthInk,
                     style = MaterialTheme.typography.bodyMedium
                 )
             }

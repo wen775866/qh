@@ -184,7 +184,7 @@ class CloudflareTunnelManager(
                 reconnectAttempt = 0,
                 kind = TunnelKind.NONE,
                 vpnWarning = vpnHint,
-                error = "隧道 Token 为空，请扫描前端二维码或粘贴配置包"
+                error = "隧道凭证为空，请重新通过管理端手机号与口令码激活"
             )
             return
         }
@@ -343,7 +343,7 @@ class CloudflareTunnelManager(
             line.contains("Unauthorized", ignoreCase = true) ||
                 line.contains("Provided Tunnel token is not valid", ignoreCase = true) ||
                 line.contains("failed to parse tunnel token", ignoreCase = true) ->
-                "隧道 Token 无效或已被吊销，请重新在前端扫码配对生成新 Token。"
+                "隧道 Token 无效或已被吊销，请重新通过管理端激活获取新凭证。"
             else -> null
         }
     }

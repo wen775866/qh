@@ -33,8 +33,6 @@ data class AdminAiUiState(
     val availRamGb: Int = 2,
     val recommendedTier: DeviceRamTier = DeviceRamTier.LOW,
     val useCnMirror: Boolean = true,
-    val aiUnlocked: Boolean = false,
-    val unlockedAccount: String = "",
     val loadedModelId: String? = null,
     val activeModelName: String = "离线 OCR + 本地结构化解析",
     val processing: Boolean = false,
@@ -73,6 +71,26 @@ class ServerAdminViewModel(application: Application) : AndroidViewModel(applicat
 
     init {
         loadConsoleAdmin()
+        restoreLastLoadedModel()
+    }
+
+    private fun restoreLastLoadedModel() {
+        viewModelScope.launch {
+            val lastModelId = db.configDao().getValue(KEY_AI_LAST_MODEL_ID).orEmpty()
+            if (lastModelId.isBlank()) return@launch
+            val file = downloadManager.downloadedFiles.value[lastModelId] ?: return@launch
+            val displayName = ModelCatalog.models.find { it.id == lastModelId }?.name
+                ?: "本地导入模型 (${file.name})"
+            aiEngine.loadModel(file).onSuccess {
+                _aiState.update {
+                    it.copy(
+                        loadedModelId = lastModelId,
+                        activeModelName = displayName,
+                        statusMessage = "已自动加载上次模型：$displayName"
+                    )
+                }
+            }
+        }
     }
 
     private fun loadConsoleAdmin() {
@@ -257,77 +275,6 @@ class ServerAdminViewModel(application: Application) : AndroidViewModel(applicat
         )
     }
 
-    fun unlockAiForAuthorizedAccount(
-        expectedAdminAccount: String,
-        enteredAccount: String,
-        pin: String
-    ) {
-        val expected = expectedAdminAccount.trim()
-        val entered = enteredAccount.trim()
-        if (expected.isBlank()) {
-            _aiState.update {
-                it.copy(
-                    aiUnlocked = false,
-                    statusMessage = "尚未接收到管理端下发的授权账号，请先完成前端授权与后端配对"
-                )
-            }
-            return
-        }
-        val normExpected = HearthProtocol.normalizePhone(expected)
-        val normEntered = HearthProtocol.normalizePhone(entered)
-        viewModelScope.launch {
-            val expectedAdminMember = (if (normExpected.isNotBlank()) {
-                db.memberDao().findByPhone(normExpected)
-            } else null) ?: db.memberDao().findByPhoneOrName(expected) ?: db.memberDao().findAdmin()
-
-            val member = (if (normEntered.isNotBlank()) {
-                db.memberDao().findByPhone(normEntered)
-            } else null) ?: db.memberDao().findByPhoneOrName(entered)
-
-            val matchesExpected = entered.equals(expected, ignoreCase = true) ||
-                (normExpected.isNotBlank() && normEntered.equals(normExpected, ignoreCase = true)) ||
-                (expectedAdminMember != null && member != null && expectedAdminMember.id == member.id)
-
-            if (!matchesExpected) {
-                _aiState.update {
-                    it.copy(
-                        aiUnlocked = false,
-                        statusMessage = "账号与管理端下发的 AI 管理员 ($expected) 不匹配，拒绝访问"
-                    )
-                }
-                return@launch
-            }
-            if (member == null) {
-                _aiState.update {
-                    it.copy(
-                        aiUnlocked = false,
-                        statusMessage = "管理员账号「$expected」尚未在客户端注册设定昵称与 PIN 码，请先在前端激活后再解锁"
-                    )
-                }
-                return@launch
-            }
-            if (pin.isBlank() || !AuthSecurity.verifyPin(pin, member.salt, member.pinHash)) {
-                _aiState.update {
-                    it.copy(aiUnlocked = false, statusMessage = "管理员 PIN 码验证失败")
-                }
-                return@launch
-            }
-            _aiState.update {
-                it.copy(
-                    aiUnlocked = true,
-                    unlockedAccount = expected,
-                    statusMessage = "已验证 AI 管理员身份：${member.displayName}（$expected）"
-                )
-            }
-        }
-    }
-
-    fun lockAi() {
-        _aiState.update {
-            it.copy(aiUnlocked = false, unlockedAccount = "", statusMessage = "已锁定离线 AI 控制台")
-        }
-    }
-
     fun setUseCnMirror(enabled: Boolean) {
         _aiState.update { it.copy(useCnMirror = enabled) }
     }
@@ -348,43 +295,48 @@ class ServerAdminViewModel(application: Application) : AndroidViewModel(applicat
         downloadManager.cancelDownload()
     }
 
-    fun toggleLoadModel(modelId: String, displayName: String, file: File) {
+    fun switchOrLoadModel(modelId: String, displayName: String, file: File) {
         if (_aiState.value.loadedModelId == modelId) {
-            aiEngine.unloadModel()
-            _aiState.update {
-                it.copy(
-                    loadedModelId = null,
-                    activeModelName = "离线 OCR + 本地结构化解析",
-                    statusMessage = "已卸载模型并释放内存"
-                )
-            }
+            unloadCurrentModel()
             return
         }
         viewModelScope.launch {
-            _aiState.update { it.copy(processing = true, statusMessage = "正在加载 $displayName...") }
+            _aiState.update { it.copy(processing = true, statusMessage = "正在切换至 $displayName...") }
             aiEngine.loadModel(file).onSuccess {
+                db.configDao().setValue(ServerConfigEntity(KEY_AI_LAST_MODEL_ID, modelId))
                 _aiState.update {
                     it.copy(
                         processing = false,
                         loadedModelId = modelId,
                         activeModelName = displayName,
-                        statusMessage = "已加载 $displayName"
+                        statusMessage = "当前已切换使用：$displayName"
                     )
                 }
             }.onFailure { err ->
                 _aiState.update {
-                    it.copy(processing = false, statusMessage = "模型加载失败: ${err.message}")
+                    it.copy(processing = false, statusMessage = "模型切换失败: ${err.message}")
                 }
             }
         }
     }
 
+    fun unloadCurrentModel() {
+        aiEngine.unloadModel()
+        viewModelScope.launch {
+            db.configDao().setValue(ServerConfigEntity(KEY_AI_LAST_MODEL_ID, ""))
+        }
+        _aiState.update {
+            it.copy(
+                loadedModelId = null,
+                activeModelName = "离线 OCR + 本地结构化解析",
+                statusMessage = "已卸载端侧大模型，当前使用本地规则解析"
+            )
+        }
+    }
+
     fun deleteModel(modelId: String) {
         if (_aiState.value.loadedModelId == modelId) {
-            aiEngine.unloadModel()
-            _aiState.update {
-                it.copy(loadedModelId = null, activeModelName = "离线 OCR + 本地结构化解析")
-            }
+            unloadCurrentModel()
         }
         downloadManager.deleteModel(modelId)
     }
@@ -394,12 +346,13 @@ class ServerAdminViewModel(application: Application) : AndroidViewModel(applicat
             _aiState.update { it.copy(processing = true, statusMessage = "正在导入本地离线模型...") }
             downloadManager.importLocalModel(uri).onSuccess { file ->
                 aiEngine.loadModel(file).onSuccess {
+                    db.configDao().setValue(ServerConfigEntity(KEY_AI_LAST_MODEL_ID, "custom-local"))
                     _aiState.update {
                         it.copy(
                             processing = false,
                             loadedModelId = "custom-local",
                             activeModelName = "本地导入模型 (${file.name})",
-                            statusMessage = "已加载本地导入模型"
+                            statusMessage = "已加载并切换至本地模型 (${file.name})"
                         )
                     }
                 }.onFailure { err ->
@@ -556,5 +509,9 @@ class ServerAdminViewModel(application: Application) : AndroidViewModel(applicat
         downloadManager.cancelDownload()
         aiEngine.close()
         super.onCleared()
+    }
+
+    companion object {
+        private const val KEY_AI_LAST_MODEL_ID = "ai_last_loaded_model_id"
     }
 }

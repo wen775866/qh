@@ -554,7 +554,7 @@ class HearthServerService : Service() {
                 AuthorizedPhoneEntity(
                     phone = cleanPhone,
                     note = "家庭管理员（$cleanName）",
-                    passcode = "",
+                    passcode = cleanPasscode,
                     passcodeHash = passcodeHash,
                     passcodeSalt = passcodeSalt,
                     syncedToManager = true,
