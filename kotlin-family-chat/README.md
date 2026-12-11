@@ -53,16 +53,16 @@ git remote add origin https://github.com/<你的用户名>/<你的仓库名>.git
 git push -u origin main
 ```
 
-- 推送后前往 GitHub **Actions** 标签页，等待 `Build HearthChat Dual APKs (Frontend + Backend)` 运行完成，即可下载 `family-chat-client-apk`（前端 APK）与 `family-chat-server-apk`（后端 APK；未配置签名密钥时输出未签名 Release APK 与可直接安装的 Debug APK）。
-- 也可在 **Actions → Build HearthChat Dual APKs → Run workflow** 手动触发；推送 `v*` 标签（如 `git tag v1.3.0 && git push origin v1.3.0`）会自动发布 GitHub Release。
-- 若仓库首次导入或 Fork 后未见工作流运行，请确认 GitHub 仓库的 **Settings → Actions → General** 已启用 *Allow all actions and reusable workflows*，并且仓库根目录确实包含 `.github/workflows/build-apks.yml`。
+- 推送后前往 GitHub **Actions** 标签页，等待 `Build HearthChat Dual APKs (Frontend + Backend)` 运行完成。每次分支推送或手动触发都会自动叠加版本号（`v1.3.1` → `v1.3.2`…，并同步递增 Android `versionCode`），同时直接发布到仓库 **Releases** 页面与构建摘要（可不解压 `.zip` 直接点击下载 `.apk` 安装包）；Actions Artifacts 中仍会保留 `.zip` 备份（未配置签名密钥时输出未签名 Release APK 与可直接安装的 Debug APK）。
+- 也可在 **Actions → Build HearthChat Dual APKs → Run workflow** 手动触发，并可选择 `patch` / `minor` / `major` 自动递增方式或手动指定 `custom_version`；推送 `v*` 标签（如 `git tag v2.0.0 && git push origin v2.0.0`）也会按该标签版本直接打包发布。
+- 若仓库首次导入或 Fork 后未见工作流运行，请确认 GitHub 仓库的 **Settings → Actions → General** 已启用 *Allow all actions and reusable workflows* 与 *Read and write permissions*，并且仓库根目录确实包含 `.github/workflows/build-apks.yml`。
 
 ---
 
 ## 四、 本地构建与真机运行注意事项
 
 - **架构要求**：`:server-app` 仅打包 `arm64-v8a`（适配主流 64 位 Android 真机，内置 `libcloudflared.so` 与 MediaPipe 端侧推理库）。
-- **本地 Gradle 构建**：仓库通过 `gradle/actions/setup-gradle@v4`（Gradle `8.10.2`）在 CI 中自动构建，未提交 `gradlew` 脚本；如需命令行本地编译，请安装 Gradle `8.10.2` 后执行 `gradle :client-app:assembleDebug :server-app:assembleDebug`。
+- **本地 Gradle 构建**：仓库通过 `gradle/actions/setup-gradle@v5`（Gradle `8.10.2`）在 CI 中自动构建，未提交 `gradlew` 脚本；如需命令行本地编译，请安装 Gradle `8.10.2` 后执行 `gradle :client-app:assembleDebug :server-app:assembleDebug`。
 - **端到端加密与本机密钥保护**：消息采用 `AES-256-GCM`（结合 `familyId` 的家庭作用域 PBKDF2 派生盐，兼容旧版密文读取）；客户端会话 Token、家庭共享口令与管理员凭证均经 Android Keystore AES-GCM 加密持久化。支持在聊天页与安全设置中随时更新家庭加密口令。
 - **WebSocket 与局域网禁用**：已全面取消明文 `http://` 局域网直连及 URL Query `?token=` 鉴权，仅允许通过 `Authorization: Bearer <JWT>` 连接专属 HTTPS/WSS 隧道域名。
 - **Android 非 Root 隧道 DNS 提示**：精简版 Android ROM 缺少 `/etc/resolv.conf` 且无 Root 权限时，`cloudflared` 若报错 `dial udp [::1]:53` 或域名解析失败，请关闭系统代理/VPN 工具或切换至正常 Wi-Fi / 4G 网络后重试（隧道管理器自带指数退避自动重连）。

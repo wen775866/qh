@@ -14,8 +14,15 @@ android {
         applicationId = "com.familychat.server"
         minSdk = 26
         targetSdk = 35
-        versionCode = 4
-        versionName = "1.3.0"
+        val resolvedVersionCode = providers.gradleProperty("APP_VERSION_CODE")
+            .orElse(providers.environmentVariable("APP_VERSION_CODE"))
+            .orNull?.trim()?.toIntOrNull() ?: 4
+        val resolvedVersionName = providers.gradleProperty("APP_VERSION_NAME")
+            .orElse(providers.environmentVariable("APP_VERSION_NAME"))
+            .getOrElse("1.3.0")
+            .ifBlank { "1.3.0" }
+        versionCode = resolvedVersionCode
+        versionName = resolvedVersionName
 
         ndk {
             abiFilters += listOf("arm64-v8a")

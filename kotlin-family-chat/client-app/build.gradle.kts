@@ -17,8 +17,15 @@ android {
         applicationId = "com.familychat.client"
         minSdk = 26
         targetSdk = 35
-        versionCode = 3
-        versionName = "1.3.0"
+        val resolvedVersionCode = providers.gradleProperty("APP_VERSION_CODE")
+            .orElse(providers.environmentVariable("APP_VERSION_CODE"))
+            .orNull?.trim()?.toIntOrNull() ?: 3
+        val resolvedVersionName = providers.gradleProperty("APP_VERSION_NAME")
+            .orElse(providers.environmentVariable("APP_VERSION_NAME"))
+            .getOrElse("1.3.0")
+            .ifBlank { "1.3.0" }
+        versionCode = resolvedVersionCode
+        versionName = resolvedVersionName
 
         val managerUrl = providers.gradleProperty("MANAGEMENT_PORTAL_URL")
             .orElse(providers.environmentVariable("MANAGEMENT_PORTAL_URL"))
