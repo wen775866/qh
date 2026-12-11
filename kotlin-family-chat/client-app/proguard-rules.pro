@@ -2,8 +2,6 @@
 -keepclassmembers class kotlinx.serialization.json.** { *** Companion; }
 -keepclasseswithmembers class com.familychat.shared.** { *; }
 -keep class io.ktor.** { *; }
--keep class com.google.zxing.** { *; }
--keep class com.journeyapps.barcodescanner.** { *; }
 -dontwarn io.ktor.**
 -dontwarn okhttp3.**
 -dontwarn okio.**

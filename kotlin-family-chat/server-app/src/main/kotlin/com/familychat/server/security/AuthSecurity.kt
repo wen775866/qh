@@ -31,6 +31,21 @@ object AuthSecurity {
         return encoder.encodeToString(bytes)
     }
 
+    fun generateFamilyCipherKey(): String {
+        val bytes = ByteArray(32)
+        random.nextBytes(bytes)
+        return encoder.encodeToString(bytes)
+    }
+
+    fun generatePasscode32(): String {
+        val alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789"
+        return buildString(32) {
+            repeat(32) {
+                append(alphabet[random.nextInt(alphabet.length)])
+            }
+        }
+    }
+
     fun hashPin(pin: String, saltBase64: String): String {
         val salt = decoder.decode(saltBase64)
         val chars = pin.toCharArray()

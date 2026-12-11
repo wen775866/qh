@@ -8,6 +8,7 @@ import com.familychat.server.data.ServerConfigEntity
 import com.familychat.server.data.ServerDatabase
 import com.familychat.server.security.AuthSecurity
 import com.familychat.shared.AdminAuthorizePhoneRequest
+import com.familychat.shared.AdminAuthorizePhoneResponse
 import com.familychat.shared.AdminOverviewDto
 import com.familychat.shared.AdminResetPinRequest
 import com.familychat.shared.AdminToggleLockRequest
@@ -20,7 +21,7 @@ import com.familychat.shared.HearthProtocol
 import com.familychat.shared.LoginRequest
 import com.familychat.shared.MemberDto
 import com.familychat.shared.MessageDto
-import com.familychat.shared.RegisterRequest
+import com.familychat.shared.PasscodeAuthRequest
 import com.familychat.shared.RoomDto
 import com.familychat.shared.ServerInfoDto
 import com.familychat.shared.WsClientFrame
@@ -96,7 +97,8 @@ private class AuthRateLimiter(
 
 class KtorChatEngine(
     private val db: ServerDatabase,
-    private val onRegistrationLockChanged: (Boolean) -> Unit = {}
+    private val onRegistrationLockChanged: (Boolean) -> Unit = {},
+    private val onSyncMemberToManager: suspend (action: String, memberPhone: String, memberPasscode: String) -> Result<Unit> = { _, _, _ -> Result.success(Unit) }
 ) {
     private val json = Json {
         ignoreUnknownKeys = true
@@ -119,6 +121,9 @@ class KtorChatEngine(
         }
         if (configDao.getValue(KEY_SERVER_SECRET) == null) {
             configDao.setValue(ServerConfigEntity(KEY_SERVER_SECRET, AuthSecurity.generateServerSecret()))
+        }
+        if (configDao.getValue(KEY_FAMILY_CIPHER_KEY).isNullOrBlank()) {
+            configDao.setValue(ServerConfigEntity(KEY_FAMILY_CIPHER_KEY, AuthSecurity.generateFamilyCipherKey()))
         }
 
         val roomDao = db.roomDao()
@@ -216,9 +221,10 @@ class KtorChatEngine(
                     )
                 }
 
-                post("/api/v1/auth/register") {
-                    val req = call.receive<RegisterRequest>()
+                post("/api/v1/auth/passcode-login") {
+                    val req = call.receive<PasscodeAuthRequest>()
                     val cleanPhone = HearthProtocol.normalizePhone(req.phone)
+                    val cleanPasscode = HearthProtocol.normalizePasscode(req.passcode)
                     val trimmedName = req.displayName.trim()
                     val clientKey = resolveClientKey(call, cleanPhone.ifBlank { trimmedName })
                     if (authRateLimiter.isBlocked(clientKey)) {
@@ -229,12 +235,13 @@ class KtorChatEngine(
                         return@post
                     }
 
-                    val isPaired = db.configDao().getValue(KEY_PAIRED) == "true"
-                    val boundFamilyId = db.configDao().getValue(KEY_FAMILY_ID) ?: ""
+                    val configDao = db.configDao()
+                    val isPaired = configDao.getValue(KEY_PAIRED) == "true"
+                    val boundFamilyId = configDao.getValue(KEY_FAMILY_ID) ?: ""
                     if (!isPaired || boundFamilyId.isBlank()) {
                         call.respond(
                             HttpStatusCode.Forbidden,
-                            ErrorResponse("后端尚未扫描配对二维码完成家庭绑定，暂不允许注册")
+                            ErrorResponse("后端尚未激活家庭配置，请先在服务端手机完成授权登录")
                         )
                         return@post
                     }
@@ -248,17 +255,148 @@ class KtorChatEngine(
                         return@post
                     }
 
-                    if (cleanPhone.length < 5) {
-                        call.respond(HttpStatusCode.BadRequest, ErrorResponse("请输入管理员授权的手机号"))
+                    if (cleanPhone.length < 5 || cleanPasscode.isBlank()) {
+                        call.respond(HttpStatusCode.BadRequest, ErrorResponse("请输入授权手机号与 32 位口令码"))
                         return@post
                     }
-                    if (trimmedName.length < 2 || req.pin.length < 4) {
-                        call.respond(HttpStatusCode.BadRequest, ErrorResponse("聊天昵称至少2字，登录密码至少4位"))
+                    if (req.password.length < 4) {
+                        call.respond(HttpStatusCode.BadRequest, ErrorResponse("登录密码至少需要 4 位"))
                         return@post
                     }
 
-                    if (db.memberDao().findByPhone(cleanPhone) != null) {
-                        call.respond(HttpStatusCode.Conflict, ErrorResponse("该手机号已注册家庭成员账号，请直接登录"))
+                    val authorizedAdmin = configDao.getValue(KEY_AUTHORIZED_ADMIN) ?: ""
+                    val normalizedAdmin = HearthProtocol.normalizePhone(authorizedAdmin)
+                    val isAdminAttempt = normalizedAdmin.isNotBlank() &&
+                        cleanPhone.equals(normalizedAdmin, ignoreCase = true)
+
+                    val familyCipherKey = ensureFamilyCipherKey()
+                    val secret = configDao.getValue(KEY_SERVER_SECRET)!!
+
+                    if (isAdminAttempt) {
+                        val adminPasscodeSalt = configDao.getValue(KEY_ADMIN_PASSCODE_SALT).orEmpty()
+                        val adminPasscodeHash = configDao.getValue(KEY_ADMIN_PASSCODE_HASH).orEmpty()
+                        if (adminPasscodeSalt.isBlank() ||
+                            adminPasscodeHash.isBlank() ||
+                            !AuthSecurity.verifyPin(cleanPasscode, adminPasscodeSalt, adminPasscodeHash)
+                        ) {
+                            authRateLimiter.recordFailure(clientKey)
+                            call.respond(HttpStatusCode.Unauthorized, ErrorResponse("管理员口令码校验失败"))
+                            return@post
+                        }
+
+                        val existingAdmin = db.memberDao().findByPhone(cleanPhone) ?: db.memberDao().findAdmin()
+                        val adminMember = if (existingAdmin != null) {
+                            if (!AuthSecurity.verifyPin(req.password, existingAdmin.salt, existingAdmin.pinHash)) {
+                                authRateLimiter.recordFailure(clientKey)
+                                call.respond(HttpStatusCode.Unauthorized, ErrorResponse("管理员登录密码错误"))
+                                return@post
+                            }
+                            if (!existingAdmin.isAdmin) {
+                                db.memberDao().setOnlyAdminByAccount(cleanPhone)
+                                existingAdmin.copy(isAdmin = true)
+                            } else {
+                                existingAdmin
+                            }
+                        } else {
+                            if (trimmedName.length < 2) {
+                                call.respond(HttpStatusCode.BadRequest, ErrorResponse("管理员聊天昵称至少需要 2 个字"))
+                                return@post
+                            }
+                            val salt = AuthSecurity.generateSalt()
+                            val pinHash = AuthSecurity.hashPin(req.password, salt)
+                            val created = MemberEntity(
+                                id = UUID.randomUUID().toString(),
+                                displayName = trimmedName,
+                                roleLabel = "管理员",
+                                pinHash = pinHash,
+                                salt = salt,
+                                createdAt = System.currentTimeMillis(),
+                                isAdmin = true,
+                                tokenVersion = 1,
+                                phone = cleanPhone
+                            )
+                            db.memberDao().insert(created)
+                            created
+                        }
+
+                        authRateLimiter.clear(clientKey)
+                        val token = AuthSecurity.issueToken(
+                            memberId = adminMember.id,
+                            displayName = adminMember.displayName,
+                            serverSecret = secret,
+                            tokenVersion = adminMember.tokenVersion
+                        )
+                        call.respond(
+                            AuthResponse(
+                                token = token,
+                                user = adminMember.copy(isAdmin = true).toDto(online = connections.containsKey(adminMember.id)),
+                                familyId = boundFamilyId,
+                                familyCipherKey = familyCipherKey
+                            )
+                        )
+                        return@post
+                    }
+
+                    // Non-admin family member: MUST match the per-member 32-char passcode (never admin's passcode)
+                    val allowed = db.authorizedPhoneDao().findByPhone(cleanPhone)
+                    if (allowed == null ||
+                        allowed.passcodeSalt.isBlank() ||
+                        allowed.passcodeHash.isBlank() ||
+                        !AuthSecurity.verifyPin(cleanPasscode, allowed.passcodeSalt, allowed.passcodeHash)
+                    ) {
+                        authRateLimiter.recordFailure(clientKey)
+                        call.respond(
+                            HttpStatusCode.Forbidden,
+                            ErrorResponse("手机号未获管理员授权或 32 位口令码不正确")
+                        )
+                        return@post
+                    }
+
+                    val existingMember = db.memberDao().findByPhone(cleanPhone)
+                    if (existingMember != null) {
+                        if (!AuthSecurity.verifyPin(req.password, existingMember.salt, existingMember.pinHash)) {
+                            authRateLimiter.recordFailure(clientKey)
+                            call.respond(HttpStatusCode.Unauthorized, ErrorResponse("登录密码错误"))
+                            return@post
+                        }
+                        authRateLimiter.clear(clientKey)
+                        val token = AuthSecurity.issueToken(
+                            memberId = existingMember.id,
+                            displayName = existingMember.displayName,
+                            serverSecret = secret,
+                            tokenVersion = existingMember.tokenVersion
+                        )
+                        call.respond(
+                            AuthResponse(
+                                token = token,
+                                user = existingMember.copy(isAdmin = false).toDto(online = connections.containsKey(existingMember.id)),
+                                familyId = boundFamilyId,
+                                familyCipherKey = familyCipherKey
+                            )
+                        )
+                        return@post
+                    }
+
+                    // First-time registration for authorized family member
+                    val registrationLocked = configDao.getValue(KEY_REGISTRATION_LOCKED) == "true"
+                    if (registrationLocked) {
+                        call.respond(
+                            HttpStatusCode.Forbidden,
+                            ErrorResponse("管理员已锁定新成员名额，暂不允许新成员注册")
+                        )
+                        return@post
+                    }
+                    if (trimmedName.length < 2) {
+                        call.respond(HttpStatusCode.BadRequest, ErrorResponse("请设置至少 2 个字的聊天昵称"))
+                        return@post
+                    }
+                    if (trimmedName.equals(authorizedAdmin, ignoreCase = true) ||
+                        (normalizedAdmin.isNotBlank() && trimmedName.equals(normalizedAdmin, ignoreCase = true))
+                    ) {
+                        call.respond(
+                            HttpStatusCode.BadRequest,
+                            ErrorResponse("不能使用管理员账号作为昵称，请设置个人昵称")
+                        )
                         return@post
                     }
                     if (db.memberDao().findByName(trimmedName) != null) {
@@ -266,88 +404,24 @@ class KtorChatEngine(
                         return@post
                     }
 
-                    val authorizedAdmin = db.configDao().getValue(KEY_AUTHORIZED_ADMIN) ?: ""
-                    val normalizedAdmin = HearthProtocol.normalizePhone(authorizedAdmin)
-                    val existingAdmin = db.memberDao().findAdmin()
-                    // Only grant initial admin role once when no admin exists yet AND the registering phone strictly matches.
-                    val isAdmin = existingAdmin == null &&
-                        normalizedAdmin.isNotBlank() &&
-                        cleanPhone.equals(normalizedAdmin, ignoreCase = true)
-
-                    if (!isAdmin && authorizedAdmin.isNotBlank() &&
-                        (trimmedName.equals(authorizedAdmin, ignoreCase = true) ||
-                            (normalizedAdmin.isNotBlank() && trimmedName.equals(normalizedAdmin, ignoreCase = true)))
-                    ) {
-                        call.respond(
-                            HttpStatusCode.BadRequest,
-                            ErrorResponse("不能使用管理员预留账号或手机号作为聊天昵称，请设置个人昵称")
-                        )
-                        return@post
-                    }
-
-                    val registrationLocked = db.configDao().getValue(KEY_REGISTRATION_LOCKED) == "true"
-                    if (!isAdmin && registrationLocked) {
-                        call.respond(
-                            HttpStatusCode.Forbidden,
-                            ErrorResponse("管理员已锁定家庭成员名额，当前禁止新成员加入")
-                        )
-                        return@post
-                    }
-
-                    // Admin claims their account using the TunnelOps-authorized phone on first activation.
-                    // All other family members must present a phone number explicitly pre-authorized by the admin
-                    // so leaked invite QR codes alone cannot be used by outsiders to join.
-                    if (!isAdmin) {
-                        val allowedPhone = db.authorizedPhoneDao().findByPhone(cleanPhone)
-                        if (allowedPhone == null) {
-                            authRateLimiter.recordFailure(clientKey)
-                            call.respond(
-                                HttpStatusCode.Forbidden,
-                                ErrorResponse("该手机号未获家庭管理员授权，无法通过二维码加入")
-                            )
-                            return@post
-                        }
-                        if (!allowedPhone.usedByMemberId.isNullOrBlank()) {
-                            call.respond(
-                                HttpStatusCode.Conflict,
-                                ErrorResponse("该授权手机号已绑定成员「${allowedPhone.usedByDisplayName ?: "家人"}」，请直接登录")
-                            )
-                            return@post
-                        }
-                    }
-
                     authRateLimiter.clear(clientKey)
                     val salt = AuthSecurity.generateSalt()
-                    val pinHash = AuthSecurity.hashPin(req.pin, salt)
+                    val pinHash = AuthSecurity.hashPin(req.password, salt)
                     val member = MemberEntity(
                         id = UUID.randomUUID().toString(),
                         displayName = trimmedName,
-                        roleLabel = req.roleLabel.trim().ifEmpty { if (isAdmin) "管理员" else "家人" },
+                        roleLabel = allowed.note.ifBlank { req.roleLabel.trim().ifBlank { "家人" } },
                         pinHash = pinHash,
                         salt = salt,
                         createdAt = System.currentTimeMillis(),
-                        isAdmin = isAdmin,
+                        isAdmin = false,
                         tokenVersion = 1,
                         phone = cleanPhone
                     )
                     db.memberDao().insert(member)
-                    val existingAllowlist = db.authorizedPhoneDao().findByPhone(cleanPhone)
-                    if (existingAllowlist != null) {
-                        db.authorizedPhoneDao().markUsed(cleanPhone, member.id, member.displayName)
-                    } else if (isAdmin) {
-                        db.authorizedPhoneDao().insert(
-                            AuthorizedPhoneEntity(
-                                phone = cleanPhone,
-                                note = "管理员（${member.displayName}）",
-                                createdAt = System.currentTimeMillis(),
-                                usedByMemberId = member.id,
-                                usedByDisplayName = member.displayName
-                            )
-                        )
-                    }
+                    db.authorizedPhoneDao().markUsed(cleanPhone, member.id, member.displayName)
                     broadcastPresence()
 
-                    val secret = db.configDao().getValue(KEY_SERVER_SECRET)!!
                     val token = AuthSecurity.issueToken(
                         memberId = member.id,
                         displayName = member.displayName,
@@ -358,7 +432,8 @@ class KtorChatEngine(
                         AuthResponse(
                             token = token,
                             user = member.toDto(online = false),
-                            familyId = boundFamilyId
+                            familyId = boundFamilyId,
+                            familyCipherKey = familyCipherKey
                         )
                     )
                 }
@@ -381,7 +456,7 @@ class KtorChatEngine(
                         if (boundFamilyId.isBlank()) {
                             call.respond(
                                 HttpStatusCode.Forbidden,
-                                ErrorResponse("后端尚未扫描隧道配置完成家庭绑定，请先绑定后再登录")
+                                ErrorResponse("后端尚未激活家庭配置，请先在服务端完成授权登录")
                             )
                             return@post
                         }
@@ -411,6 +486,7 @@ class KtorChatEngine(
 
                     authRateLimiter.clear(clientKey)
                     val secret = db.configDao().getValue(KEY_SERVER_SECRET)!!
+                    val familyCipherKey = ensureFamilyCipherKey()
                     val token = AuthSecurity.issueToken(
                         memberId = member.id,
                         displayName = member.displayName,
@@ -421,7 +497,8 @@ class KtorChatEngine(
                         AuthResponse(
                             token = token,
                             user = member.copy(isAdmin = isAdmin).toDto(online = connections.containsKey(member.id)),
-                            familyId = boundFamilyId
+                            familyId = boundFamilyId,
+                            familyCipherKey = familyCipherKey
                         )
                     )
                 }
@@ -430,11 +507,11 @@ class KtorChatEngine(
                     val member = authenticate(call) ?: return@post
                     val req = call.receive<ChangePinRequest>()
                     if (!AuthSecurity.verifyPin(req.currentPin, member.salt, member.pinHash)) {
-                        call.respond(HttpStatusCode.Unauthorized, ErrorResponse("当前 PIN 码不正确"))
+                        call.respond(HttpStatusCode.Unauthorized, ErrorResponse("当前密码不正确"))
                         return@post
                     }
                     if (req.newPin.length < 4) {
-                        call.respond(HttpStatusCode.BadRequest, ErrorResponse("新 PIN 码至少 4 位"))
+                        call.respond(HttpStatusCode.BadRequest, ErrorResponse("新密码至少 4 位"))
                         return@post
                     }
 
@@ -445,6 +522,7 @@ class KtorChatEngine(
                         tokenVersion = member.tokenVersion + 1
                     )
                     val secret = db.configDao().getValue(KEY_SERVER_SECRET)!!
+                    val familyCipherKey = ensureFamilyCipherKey()
                     val nextToken = AuthSecurity.issueToken(
                         memberId = updated.id,
                         displayName = updated.displayName,
@@ -456,7 +534,8 @@ class KtorChatEngine(
                         AuthResponse(
                             token = nextToken,
                             user = updated.toDto(online = connections.containsKey(updated.id)),
-                            familyId = boundFamilyId
+                            familyId = boundFamilyId,
+                            familyCipherKey = familyCipherKey
                         )
                     )
                 }
@@ -543,24 +622,101 @@ class KtorChatEngine(
                 }
 
                 post("/api/v1/admin/authorized-phones") {
-                    authenticateAdmin(call) ?: return@post
+                    val admin = authenticateAdmin(call) ?: return@post
                     val req = call.receive<AdminAuthorizePhoneRequest>()
                     val cleanPhone = HearthProtocol.normalizePhone(req.phone)
                     if (cleanPhone.length < 5) {
                         call.respond(HttpStatusCode.BadRequest, ErrorResponse("请输入有效的家人手机号（至少 5 位）"))
                         return@post
                     }
+                    val authorizedAdmin = HearthProtocol.normalizePhone(
+                        db.configDao().getValue(KEY_AUTHORIZED_ADMIN) ?: ""
+                    )
+                    if (cleanPhone.equals(authorizedAdmin, ignoreCase = true) ||
+                        cleanPhone.equals(HearthProtocol.normalizePhone(admin.phone), ignoreCase = true)
+                    ) {
+                        call.respond(HttpStatusCode.BadRequest, ErrorResponse("无需为管理员本人额外生成成员口令，管理员请使用管理端发放的主口令码"))
+                        return@post
+                    }
+
                     val existingMember = db.memberDao().findByPhone(cleanPhone)
-                    db.authorizedPhoneDao().insert(
-                        AuthorizedPhoneEntity(
-                            phone = cleanPhone,
-                            note = req.note.trim(),
-                            createdAt = System.currentTimeMillis(),
-                            usedByMemberId = existingMember?.id,
-                            usedByDisplayName = existingMember?.displayName
+                    val passcode32 = AuthSecurity.generatePasscode32()
+                    val salt = AuthSecurity.generateSalt()
+                    val hash = AuthSecurity.hashPin(passcode32, salt)
+
+                    val entity = AuthorizedPhoneEntity(
+                        phone = cleanPhone,
+                        note = req.note.trim(),
+                        passcode = passcode32,
+                        passcodeHash = hash,
+                        passcodeSalt = salt,
+                        syncedToManager = false,
+                        createdAt = System.currentTimeMillis(),
+                        usedByMemberId = existingMember?.id,
+                        usedByDisplayName = existingMember?.displayName
+                    )
+                    db.authorizedPhoneDao().insert(entity)
+
+                    val syncResult = onSyncMemberToManager("upsert", cleanPhone, passcode32)
+                    if (syncResult.isSuccess) {
+                        db.authorizedPhoneDao().markSynced(cleanPhone, true)
+                    }
+                    val savedDto = db.authorizedPhoneDao().findByPhone(cleanPhone)?.toDto(authorizedAdmin)
+                    call.respond(
+                        AdminAuthorizePhoneResponse(
+                            overview = buildAdminOverview(),
+                            authorizedPhone = savedDto,
+                            syncError = syncResult.exceptionOrNull()?.message
                         )
                     )
-                    call.respond(buildAdminOverview())
+                }
+
+                post("/api/v1/admin/authorized-phones/{phone}/resync") {
+                    val admin = authenticateAdmin(call) ?: return@post
+                    val cleanPhone = HearthProtocol.normalizePhone(call.parameters["phone"] ?: "")
+                    val authorizedAdmin = HearthProtocol.normalizePhone(
+                        db.configDao().getValue(KEY_AUTHORIZED_ADMIN) ?: ""
+                    )
+                    if (cleanPhone.isBlank() ||
+                        cleanPhone.equals(authorizedAdmin, ignoreCase = true) ||
+                        cleanPhone.equals(HearthProtocol.normalizePhone(admin.phone), ignoreCase = true)
+                    ) {
+                        call.respond(HttpStatusCode.BadRequest, ErrorResponse("仅家庭成员手机号需要同步至管理端"))
+                        return@post
+                    }
+                    val existing = db.authorizedPhoneDao().findByPhone(cleanPhone)
+                    if (existing == null) {
+                        call.respond(HttpStatusCode.NotFound, ErrorResponse("未找到该授权手机号"))
+                        return@post
+                    }
+                    val effectivePasscode = if (existing.passcode.isNotBlank()) {
+                        existing.passcode
+                    } else {
+                        val generated = AuthSecurity.generatePasscode32()
+                        val salt = AuthSecurity.generateSalt()
+                        val hash = AuthSecurity.hashPin(generated, salt)
+                        db.authorizedPhoneDao().insert(
+                            existing.copy(
+                                passcode = generated,
+                                passcodeHash = hash,
+                                passcodeSalt = salt,
+                                syncedToManager = false
+                            )
+                        )
+                        generated
+                    }
+                    val syncResult = onSyncMemberToManager("upsert", cleanPhone, effectivePasscode)
+                    if (syncResult.isSuccess) {
+                        db.authorizedPhoneDao().markSynced(cleanPhone, true)
+                    }
+                    val savedDto = db.authorizedPhoneDao().findByPhone(cleanPhone)?.toDto(authorizedAdmin)
+                    call.respond(
+                        AdminAuthorizePhoneResponse(
+                            overview = buildAdminOverview(),
+                            authorizedPhone = savedDto,
+                            syncError = syncResult.exceptionOrNull()?.message
+                        )
+                    )
                 }
 
                 delete("/api/v1/admin/authorized-phones/{phone}") {
@@ -585,6 +741,7 @@ class KtorChatEngine(
                             db.memberDao().deleteById(boundMember.id)
                             kickMember(boundMember.id)
                         }
+                        onSyncMemberToManager("revoke", cleanPhone, "")
                     }
                     call.respond(buildAdminOverview())
                 }
@@ -599,7 +756,7 @@ class KtorChatEngine(
                     }
                     val req = call.receive<AdminResetPinRequest>()
                     if (req.newPin.length < 4) {
-                        call.respond(HttpStatusCode.BadRequest, ErrorResponse("新 PIN 码至少 4 位"))
+                        call.respond(HttpStatusCode.BadRequest, ErrorResponse("新密码至少 4 位"))
                         return@post
                     }
                     val salt = AuthSecurity.generateSalt()
@@ -629,6 +786,7 @@ class KtorChatEngine(
                     db.memberDao().deleteById(target.id)
                     if (target.phone.isNotBlank()) {
                         db.authorizedPhoneDao().deleteByPhone(target.phone)
+                        onSyncMemberToManager("revoke", HearthProtocol.normalizePhone(target.phone), "")
                     }
                     kickMember(target.id)
                     call.respond(mapOf("ok" to "true"))
@@ -737,9 +895,19 @@ class KtorChatEngine(
         return member
     }
 
+    private suspend fun ensureFamilyCipherKey(): String {
+        val configDao = db.configDao()
+        val existing = configDao.getValue(KEY_FAMILY_CIPHER_KEY)
+        if (!existing.isNullOrBlank()) return existing
+        val generated = AuthSecurity.generateFamilyCipherKey()
+        configDao.setValue(ServerConfigEntity(KEY_FAMILY_CIPHER_KEY, generated))
+        return generated
+    }
+
     private suspend fun buildAdminOverview(): AdminOverviewDto {
         val configDao = db.configDao()
-        val authorizedPhones = db.authorizedPhoneDao().getAll().map { it.toDto() }
+        val normalizedAdmin = HearthProtocol.normalizePhone(configDao.getValue(KEY_AUTHORIZED_ADMIN) ?: "")
+        val authorizedPhones = db.authorizedPhoneDao().getAll().map { it.toDto(normalizedAdmin) }
         return AdminOverviewDto(
             familyName = configDao.getValue(KEY_FAMILY_NAME) ?: "温暖一家",
             familyId = configDao.getValue(KEY_FAMILY_ID) ?: "",
@@ -827,13 +995,19 @@ class KtorChatEngine(
         isAdmin = isAdmin
     )
 
-    private fun AuthorizedPhoneEntity.toDto() = AuthorizedPhoneDto(
-        phone = phone,
-        note = note,
-        createdAt = createdAt,
-        usedByMemberId = usedByMemberId,
-        usedByDisplayName = usedByDisplayName
-    )
+    private fun AuthorizedPhoneEntity.toDto(normalizedAdminPhone: String): AuthorizedPhoneDto {
+        val isAdminEntry = normalizedAdminPhone.isNotBlank() &&
+            HearthProtocol.normalizePhone(phone).equals(normalizedAdminPhone, ignoreCase = true)
+        return AuthorizedPhoneDto(
+            phone = phone,
+            note = note,
+            passcode = if (isAdminEntry) "" else passcode,
+            syncedToManager = syncedToManager,
+            createdAt = createdAt,
+            usedByMemberId = usedByMemberId,
+            usedByDisplayName = usedByDisplayName
+        )
+    }
 
     private fun MessageEntity.toDto() = MessageDto(
         id = id,
@@ -851,6 +1025,12 @@ class KtorChatEngine(
         const val KEY_SERVER_SECRET = "server_secret"
         const val KEY_FAMILY_ID = "bound_family_id"
         const val KEY_AUTHORIZED_ADMIN = "authorized_admin_account"
+        const val KEY_ADMIN_PASSCODE_HASH = "admin_passcode_hash"
+        const val KEY_ADMIN_PASSCODE_SALT = "admin_passcode_salt"
+        const val KEY_FAMILY_CIPHER_KEY = "family_cipher_key"
+        const val KEY_MANAGER_URL = "management_portal_url"
+        const val KEY_TUNNEL_DOMAIN = "tunnel_domain"
+        const val KEY_TUNNEL_TOKEN = "tunnel_token"
         const val KEY_PAIRED = "family_paired"
         const val KEY_REGISTRATION_LOCKED = "registration_locked"
     }

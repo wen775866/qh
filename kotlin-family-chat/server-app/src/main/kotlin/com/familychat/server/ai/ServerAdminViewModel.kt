@@ -1,13 +1,19 @@
 package com.familychat.server.ai
 
 import android.app.Application
+import android.content.Intent
 import android.net.Uri
+import android.os.Build
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.familychat.server.BuildConfig
 import com.familychat.server.data.ExtractedFormEntity
 import com.familychat.server.data.ServerConfigEntity
 import com.familychat.server.data.ServerDatabase
+import com.familychat.server.network.KtorChatEngine
+import com.familychat.server.network.ManagerPortalClient
 import com.familychat.server.security.AuthSecurity
+import com.familychat.server.service.HearthServerService
 import com.familychat.shared.CryptoBox
 import com.familychat.shared.HearthProtocol
 import kotlinx.coroutines.Dispatchers
@@ -42,6 +48,9 @@ data class ConsoleAuthState(
     val configured: Boolean = false,
     val unlocked: Boolean = false,
     val username: String = "",
+    val displayName: String = "",
+    val managerUrl: String = BuildConfig.MANAGEMENT_PORTAL_URL.ifBlank { HearthProtocol.DEFAULT_MANAGER_URL },
+    val activating: Boolean = false,
     val error: String? = null
 )
 
@@ -69,86 +78,135 @@ class ServerAdminViewModel(application: Application) : AndroidViewModel(applicat
     private fun loadConsoleAdmin() {
         viewModelScope.launch {
             val configDao = db.configDao()
-            val savedUser = configDao.getValue(KEY_CONSOLE_ADMIN_USER).orEmpty()
-            val savedHash = configDao.getValue(KEY_CONSOLE_ADMIN_HASH).orEmpty()
+            val savedUser = configDao.getValue(HearthServerService.KEY_CONSOLE_ADMIN_USER).orEmpty()
+            val savedDisplayName = configDao.getValue(HearthServerService.KEY_CONSOLE_ADMIN_DISPLAY_NAME).orEmpty()
+            val savedHash = configDao.getValue(HearthServerService.KEY_CONSOLE_ADMIN_HASH).orEmpty()
+            val savedManagerUrl = configDao.getValue(KtorChatEngine.KEY_MANAGER_URL)
+                ?.ifBlank { null }
+                ?: BuildConfig.MANAGEMENT_PORTAL_URL.ifBlank { HearthProtocol.DEFAULT_MANAGER_URL }
             val configured = savedUser.isNotBlank() && savedHash.isNotBlank()
             _consoleAuth.value = ConsoleAuthState(
                 loaded = true,
                 configured = configured,
                 unlocked = false,
-                username = savedUser
+                username = savedUser,
+                displayName = savedDisplayName,
+                managerUrl = savedManagerUrl
             )
         }
     }
 
-    fun setupConsoleAdmin(username: String, password: String, confirmPassword: String) {
-        val cleanUser = username.trim()
-        if (cleanUser.length < 2) {
-            _consoleAuth.update { it.copy(error = "管理员用户名至少需要 2 个字符") }
+    fun activateBackendFromManager(
+        managerUrl: String,
+        phone: String,
+        passcode: String,
+        displayName: String,
+        password: String,
+        confirmPassword: String,
+        familyName: String
+    ) {
+        val cleanPhone = HearthProtocol.normalizePhone(phone)
+        val cleanPasscode = HearthProtocol.normalizePasscode(passcode)
+        val cleanName = displayName.trim()
+        val cleanManager = managerUrl.trim().removeSuffix("/")
+            .ifBlank { BuildConfig.MANAGEMENT_PORTAL_URL.ifBlank { HearthProtocol.DEFAULT_MANAGER_URL } }
+
+        if (cleanPhone.length < 5) {
+            _consoleAuth.update { it.copy(error = "请输入管理端授权的手机号") }
+            return
+        }
+        if (cleanPasscode.length < 16) {
+            _consoleAuth.update { it.copy(error = "请输入管理端发放的 32 位口令码") }
+            return
+        }
+        if (cleanName.length < 2) {
+            _consoleAuth.update { it.copy(error = "请设置至少 2 个字的管理员昵称") }
             return
         }
         if (password.length < 4) {
-            _consoleAuth.update { it.copy(error = "管理员密码至少需要 4 位（建议 6 位以上）") }
+            _consoleAuth.update { it.copy(error = "管理员密码至少需要 4 位") }
             return
         }
         if (password != confirmPassword) {
             _consoleAuth.update { it.copy(error = "两次输入的密码不一致") }
             return
         }
+
         viewModelScope.launch {
-            val configDao = db.configDao()
-            val existingHash = configDao.getValue(KEY_CONSOLE_ADMIN_HASH).orEmpty()
-            val existingUser = configDao.getValue(KEY_CONSOLE_ADMIN_USER).orEmpty()
-            if (existingHash.isNotBlank() && existingUser.isNotBlank()) {
-                _consoleAuth.value = ConsoleAuthState(
-                    loaded = true,
-                    configured = true,
-                    unlocked = false,
-                    username = existingUser,
-                    error = "本机已设置管理员账号「$existingUser」，请直接登录"
-                )
+            _consoleAuth.update { it.copy(activating = true, error = null) }
+            val result = ManagerPortalClient.backendLogin(cleanManager, cleanPhone, cleanPasscode)
+            result.onFailure { err ->
+                _consoleAuth.update {
+                    it.copy(activating = false, error = err.message ?: "管理端验证失败")
+                }
                 return@launch
             }
-            val salt = AuthSecurity.generateSalt()
-            val hash = withContext(Dispatchers.Default) {
-                AuthSecurity.hashPin(password, salt)
+
+            val resp = result.getOrNull()!!
+            val resolvedPhone = HearthProtocol.normalizePhone(resp.phone.ifBlank { cleanPhone })
+            val resolvedUrl = HearthProtocol.resolveHttpsUrl(resp.url, resp.domain)
+            val resolvedFamilyName = familyName.trim().ifBlank { resp.familyName.trim() }.ifBlank { "温暖一家" }
+            val resolvedFamilyId = resp.tunnelId.trim()
+
+            val app = getApplication<Application>()
+            val serviceIntent = Intent(app, HearthServerService::class.java).apply {
+                action = HearthServerService.ACTION_ACTIVATE_BACKEND
+                putExtra(HearthServerService.EXTRA_PHONE, resolvedPhone)
+                putExtra(HearthServerService.EXTRA_PASSCODE, cleanPasscode)
+                putExtra(HearthServerService.EXTRA_DISPLAY_NAME, cleanName)
+                putExtra(HearthServerService.EXTRA_PASSWORD, password)
+                putExtra(HearthServerService.EXTRA_MANAGER_URL, cleanManager)
+                putExtra(HearthServerService.EXTRA_FAMILY_NAME, resolvedFamilyName)
+                putExtra(HearthServerService.EXTRA_TUNNEL_DOMAIN, resolvedUrl)
+                putExtra(HearthServerService.EXTRA_TUNNEL_TOKEN, resp.token)
+                putExtra(HearthServerService.EXTRA_FAMILY_ID, resolvedFamilyId)
             }
-            configDao.setValue(ServerConfigEntity(KEY_CONSOLE_ADMIN_USER, cleanUser))
-            configDao.setValue(ServerConfigEntity(KEY_CONSOLE_ADMIN_SALT, salt))
-            configDao.setValue(ServerConfigEntity(KEY_CONSOLE_ADMIN_HASH, hash))
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                app.startForegroundService(serviceIntent)
+            } else {
+                app.startService(serviceIntent)
+            }
+
             _consoleAuth.value = ConsoleAuthState(
                 loaded = true,
                 configured = true,
                 unlocked = true,
-                username = cleanUser,
+                username = resolvedPhone,
+                displayName = cleanName,
+                managerUrl = cleanManager,
+                activating = false,
                 error = null
             )
         }
     }
 
-    fun loginConsoleAdmin(username: String, password: String) {
+    fun loginConsoleAdmin(account: String, password: String) {
         val now = System.currentTimeMillis()
         if (now < consoleLoginCooldownUntil) {
             _consoleAuth.update { it.copy(error = "密码错误次数过多，请 1 分钟后再试") }
             return
         }
-        val cleanUser = username.trim()
-        if (cleanUser.isBlank() || password.isBlank()) {
-            _consoleAuth.update { it.copy(error = "请输入管理员用户名与密码") }
+        val cleanInput = account.trim()
+        val normInput = HearthProtocol.normalizePhone(cleanInput)
+        if (cleanInput.isBlank() || password.isBlank()) {
+            _consoleAuth.update { it.copy(error = "请输入管理员手机号（或昵称）与密码") }
             return
         }
         viewModelScope.launch {
             val configDao = db.configDao()
-            val savedUser = configDao.getValue(KEY_CONSOLE_ADMIN_USER).orEmpty()
-            val savedSalt = configDao.getValue(KEY_CONSOLE_ADMIN_SALT).orEmpty()
-            val savedHash = configDao.getValue(KEY_CONSOLE_ADMIN_HASH).orEmpty()
+            val savedUser = configDao.getValue(HearthServerService.KEY_CONSOLE_ADMIN_USER).orEmpty()
+            val savedDisplayName = configDao.getValue(HearthServerService.KEY_CONSOLE_ADMIN_DISPLAY_NAME).orEmpty()
+            val savedSalt = configDao.getValue(HearthServerService.KEY_CONSOLE_ADMIN_SALT).orEmpty()
+            val savedHash = configDao.getValue(HearthServerService.KEY_CONSOLE_ADMIN_HASH).orEmpty()
             if (savedUser.isBlank() || savedHash.isBlank()) {
                 _consoleAuth.value = ConsoleAuthState(loaded = true, configured = false, unlocked = false)
                 return@launch
             }
+            val accountMatches = cleanInput.equals(savedUser, ignoreCase = true) ||
+                (normInput.isNotBlank() && normInput.equals(HearthProtocol.normalizePhone(savedUser), ignoreCase = true)) ||
+                (savedDisplayName.isNotBlank() && cleanInput.equals(savedDisplayName, ignoreCase = true))
             val matched = withContext(Dispatchers.Default) {
-                cleanUser.equals(savedUser, ignoreCase = true) &&
-                    AuthSecurity.verifyPin(password, savedSalt, savedHash)
+                accountMatches && AuthSecurity.verifyPin(password, savedSalt, savedHash)
             }
             if (!matched) {
                 consoleLoginFailures += 1
@@ -156,22 +214,38 @@ class ServerAdminViewModel(application: Application) : AndroidViewModel(applicat
                     consoleLoginCooldownUntil = System.currentTimeMillis() + 60_000L
                     consoleLoginFailures = 0
                 }
-                _consoleAuth.update { it.copy(error = "用户名或密码错误") }
+                _consoleAuth.update { it.copy(error = "管理员账号或密码错误") }
                 return@launch
             }
             consoleLoginFailures = 0
-            _consoleAuth.value = ConsoleAuthState(
-                loaded = true,
-                configured = true,
-                unlocked = true,
-                username = savedUser,
-                error = null
-            )
+            _consoleAuth.update {
+                it.copy(
+                    loaded = true,
+                    configured = true,
+                    unlocked = true,
+                    username = savedUser,
+                    displayName = savedDisplayName,
+                    error = null
+                )
+            }
         }
     }
 
     fun lockConsole() {
         _consoleAuth.update { it.copy(unlocked = false, error = null) }
+    }
+
+    fun resetConsoleAuthState() {
+        _consoleAuth.update {
+            it.copy(
+                configured = false,
+                unlocked = false,
+                username = "",
+                displayName = "",
+                activating = false,
+                error = null
+            )
+        }
     }
 
     private fun initRamState(): AdminAiUiState {
@@ -363,14 +437,10 @@ class ServerAdminViewModel(application: Application) : AndroidViewModel(applicat
     private var decryptFailures = 0
     private var decryptCooldownUntil = 0L
 
-    fun decryptAndImportRoomMessages(roomId: String, familyPassphrase: String) {
+    fun decryptAndImportRoomMessages(roomId: String, manualPassphrase: String = "") {
         val now = System.currentTimeMillis()
         if (now < decryptCooldownUntil) {
             _aiState.update { it.copy(statusMessage = "口令尝试过于频繁，请稍后再试") }
-            return
-        }
-        if (familyPassphrase.isBlank()) {
-            _aiState.update { it.copy(statusMessage = "请输入家庭共享加密口令以解密该频道记录") }
             return
         }
         viewModelScope.launch {
@@ -380,13 +450,27 @@ class ServerAdminViewModel(application: Application) : AndroidViewModel(applicat
                 _aiState.update { it.copy(processing = false, statusMessage = "该频道暂无聊天记录") }
                 return@launch
             }
-            val boundFamilyId = db.configDao().getValue("bound_family_id").orEmpty()
+            val boundFamilyId = db.configDao().getValue(KtorChatEngine.KEY_FAMILY_ID).orEmpty()
+            val localCipherKey = db.configDao().getValue(KtorChatEngine.KEY_FAMILY_CIPHER_KEY).orEmpty()
+            val effectivePassphrase = manualPassphrase.trim().ifBlank { localCipherKey }
+            if (effectivePassphrase.isBlank()) {
+                _aiState.update {
+                    it.copy(processing = false, statusMessage = "未检测到家庭加密密钥，请手动输入口令")
+                }
+                return@launch
+            }
             val decryptedText = withContext(Dispatchers.Default) {
-                val scopedKey = CryptoBox.deriveKey(familyPassphrase, boundFamilyId)
-                val legacyKey = if (boundFamilyId.isNotBlank()) CryptoBox.deriveLegacyKey(familyPassphrase) else null
+                val candidates = buildList {
+                    add(CryptoBox.deriveKey(effectivePassphrase, boundFamilyId))
+                    if (boundFamilyId.isNotBlank()) add(CryptoBox.deriveLegacyKey(effectivePassphrase))
+                    if (localCipherKey.isNotBlank() && localCipherKey != effectivePassphrase) {
+                        add(CryptoBox.deriveKey(localCipherKey, boundFamilyId))
+                    }
+                }
                 recent.mapNotNull { msg ->
-                    val plain = CryptoBox.decrypt(msg.ciphertext, msg.iv, scopedKey).getOrNull()
-                        ?: legacyKey?.let { CryptoBox.decrypt(msg.ciphertext, msg.iv, it).getOrNull() }
+                    val plain = candidates.firstNotNullOfOrNull { key ->
+                        CryptoBox.decrypt(msg.ciphertext, msg.iv, key).getOrNull()
+                    }
                     plain?.let { "${msg.senderName}: $it" }
                 }.joinToString("\n")
             }
@@ -397,7 +481,7 @@ class ServerAdminViewModel(application: Application) : AndroidViewModel(applicat
                     decryptFailures = 0
                 }
                 _aiState.update {
-                    it.copy(processing = false, statusMessage = "口令不匹配，无法解密消息")
+                    it.copy(processing = false, statusMessage = "密钥不匹配，无法解密消息")
                 }
             } else {
                 decryptFailures = 0
@@ -406,7 +490,7 @@ class ServerAdminViewModel(application: Application) : AndroidViewModel(applicat
                         processing = false,
                         formType = "CHAT_SUMMARY",
                         inputText = decryptedText,
-                        statusMessage = "已解密导入 ${recent.size} 条最新聊天记录（口令仅在内存中使用）"
+                        statusMessage = "已解密导入 ${recent.size} 条最新聊天记录（仅在内存中使用）"
                     )
                 }
             }
@@ -472,11 +556,5 @@ class ServerAdminViewModel(application: Application) : AndroidViewModel(applicat
         downloadManager.cancelDownload()
         aiEngine.close()
         super.onCleared()
-    }
-
-    companion object {
-        private const val KEY_CONSOLE_ADMIN_USER = "console_admin_username"
-        private const val KEY_CONSOLE_ADMIN_HASH = "console_admin_password_hash"
-        private const val KEY_CONSOLE_ADMIN_SALT = "console_admin_password_salt"
     }
 }

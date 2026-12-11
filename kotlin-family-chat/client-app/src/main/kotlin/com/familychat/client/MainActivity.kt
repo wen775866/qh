@@ -2,10 +2,9 @@ package com.familychat.client
 
 import android.os.Bundle
 import androidx.activity.ComponentActivity
-import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -36,11 +35,12 @@ import androidx.compose.material.icons.filled.AdminPanelSettings
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.LockReset
 import androidx.compose.material.icons.filled.PersonAdd
-import androidx.compose.material.icons.filled.QrCodeScanner
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material3.AlertDialog
@@ -79,7 +79,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
@@ -93,14 +92,9 @@ import com.familychat.client.ui.ChatUiState
 import com.familychat.client.ui.ChatViewModel
 import com.familychat.client.ui.ClientRoute
 import com.familychat.client.ui.DecryptedMessage
-import com.familychat.client.ui.QrCodeGenerator
-import com.familychat.shared.FamilyInviteCodec
-import com.familychat.shared.FamilyInvitePayload
 import com.familychat.shared.HearthProtocol
 import com.familychat.shared.MemberDto
 import com.familychat.shared.RoomDto
-import com.journeyapps.barcodescanner.ScanContract
-import com.journeyapps.barcodescanner.ScanOptions
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -155,27 +149,13 @@ private fun HearthClientApp(state: ChatUiState, viewModel: ChatViewModel) {
             when (state.route) {
                 ClientRoute.CONNECT -> ConnectScreen(
                     state = state,
-                    onConnectViaInviteQr = viewModel::connectViaInviteQr,
-                    onConnectViaManager = viewModel::connectViaManager,
+                    onConnectWithPasscode = viewModel::connectAndAuthWithPasscode,
+                    onReloginSavedAccount = viewModel::reloginSavedAccount,
                     onTestManagerHealth = viewModel::checkManagerHealth,
-                    onConnectDirect = viewModel::connectToServer,
                     onSwitchAccount = viewModel::switchAccount,
                     onRemoveAccount = viewModel::removeSavedAccount,
                     onCancelAddAccount = viewModel::cancelAddAccount,
                     onResetSavedConfig = viewModel::resetConnection
-                )
-
-                ClientRoute.PAIR_HANDOFF -> PairHandoffScreen(
-                    state = state,
-                    onBack = viewModel::backToConnect,
-                    onProceedToAuth = viewModel::proceedFromHandoff
-                )
-
-                ClientRoute.AUTH -> AuthScreen(
-                    state = state,
-                    onBack = viewModel::backToHandoff,
-                    onLogin = viewModel::login,
-                    onRegister = viewModel::register
                 )
 
                 ClientRoute.ROOMS -> RoomsScreen(
@@ -186,6 +166,7 @@ private fun HearthClientApp(state: ChatUiState, viewModel: ChatViewModel) {
                     onUpdatePassphrase = viewModel::updateFamilyPassphrase,
                     onOpenAdminConsole = viewModel::openAdminConsole,
                     onSwitchAccount = viewModel::switchAccount,
+                    onReloginSavedAccount = viewModel::reloginSavedAccount,
                     onStartAddAccount = viewModel::startAddAccount,
                     onRemoveAccount = viewModel::removeSavedAccount,
                     onLogout = viewModel::logout
@@ -196,6 +177,7 @@ private fun HearthClientApp(state: ChatUiState, viewModel: ChatViewModel) {
                     onBack = viewModel::closeAdminConsole,
                     onRefresh = viewModel::refreshAdminConsole,
                     onAuthorizePhone = viewModel::authorizePhone,
+                    onResyncPhone = viewModel::resyncAuthorizedPhone,
                     onRevokeAuthorizedPhone = viewModel::revokeAuthorizedPhone,
                     onToggleLock = viewModel::toggleRegistrationLock,
                     onResetMemberPin = viewModel::adminResetPin,
@@ -217,38 +199,26 @@ private fun HearthClientApp(state: ChatUiState, viewModel: ChatViewModel) {
 @Composable
 private fun ConnectScreen(
     state: ChatUiState,
-    onConnectViaInviteQr: (String, String) -> Unit,
-    onConnectViaManager: (String, String, String) -> Unit,
+    onConnectWithPasscode: (String, String, String, String, String) -> Unit,
+    onReloginSavedAccount: (SavedFamilyAccount, String) -> Unit,
     onTestManagerHealth: (String) -> Unit,
-    onConnectDirect: (String, String) -> Unit,
     onSwitchAccount: (String) -> Unit,
     onRemoveAccount: (String) -> Unit,
     onCancelAddAccount: () -> Unit,
     onResetSavedConfig: () -> Unit
 ) {
-    var connectMode by remember { mutableIntStateOf(0) } // 0 = 家人扫码加入家庭, 1 = 建家管理员取域名/Token
     var managerUrl by remember(state.managerUrl) {
         mutableStateOf(state.managerUrl.ifBlank { HearthProtocol.DEFAULT_MANAGER_URL })
     }
-    var authorizedPhone by remember(state.authorizedAccount, state.addingAccount) {
-        mutableStateOf(if (state.addingAccount) "" else state.authorizedAccount)
-    }
-    var serverUrl by remember(state.serverUrl, state.addingAccount) {
-        mutableStateOf(if (state.addingAccount) "" else state.serverUrl)
-    }
-    var passphrase by remember(state.familyPassphrase, state.addingAccount) {
-        mutableStateOf(if (state.addingAccount) "" else state.familyPassphrase)
-    }
-    var localHint by remember { mutableStateOf<String?>(null) }
+    var phone by remember(state.addingAccount) { mutableStateOf("") }
+    var passcode by remember(state.addingAccount) { mutableStateOf("") }
+    var displayName by remember(state.addingAccount) { mutableStateOf("") }
+    var password by remember(state.addingAccount) { mutableStateOf("") }
+    var showAdvanced by remember { mutableStateOf(false) }
+    var localError by remember { mutableStateOf<String?>(null) }
     var showResetAllConfirm by remember { mutableStateOf(false) }
-
-    val qrScannerLauncher = rememberLauncherForActivityResult(ScanContract()) { result ->
-        val raw = result.contents?.trim().orEmpty()
-        if (raw.isNotEmpty()) {
-            localHint = null
-            onConnectViaInviteQr(raw, passphrase)
-        }
-    }
+    var reloginTarget by remember { mutableStateOf<SavedFamilyAccount?>(null) }
+    var reloginPassword by remember { mutableStateOf("") }
 
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
@@ -264,7 +234,7 @@ private fun ConnectScreen(
                 },
                 title = {
                     Text(
-                        if (state.addingAccount) "添加家庭账号（扫码 / 建家）" else "HearthChat 家庭私密聊天",
+                        text = if (state.addingAccount) "加入或切换新家庭" else "HearthChat 家庭私密聊天",
                         fontWeight = FontWeight.Bold
                     )
                 }
@@ -286,16 +256,25 @@ private fun ConnectScreen(
                             verticalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
                             Text(
-                                text = "已保存的家庭账号 (${state.savedAccounts.size}) · 点击直接切换",
+                                text = "已保存的家庭 (${state.savedAccounts.size}) · 点击进入",
                                 fontWeight = FontWeight.SemiBold,
                                 style = MaterialTheme.typography.titleSmall
                             )
                             state.savedAccounts.forEach { account ->
                                 SavedAccountRow(
                                     account = account,
-                                    isCurrent = account.accountKey == state.activeAccountKey,
+                                    isCurrent = account.accountKey == state.activeAccountKey && account.token.isNotBlank(),
                                     enabled = !state.loading,
-                                    onSelect = { onSwitchAccount(account.accountKey) },
+                                    onSelect = {
+                                        if (account.token.isNotBlank()) {
+                                            onSwitchAccount(account.accountKey)
+                                        } else if (account.serverUrl.isNotBlank() &&
+                                            (account.phone.isNotBlank() || account.displayName.isNotBlank())
+                                        ) {
+                                            reloginPassword = ""
+                                            reloginTarget = account
+                                        }
+                                    },
                                     onRemove = { onRemoveAccount(account.accountKey) }
                                 )
                             }
@@ -306,159 +285,156 @@ private fun ConnectScreen(
 
             item {
                 OutlinedCard(shape = RoundedCornerShape(16.dp)) {
-                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text("专属隧道 HTTPS 接入 + 端到端加密", fontWeight = FontWeight.SemiBold)
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
                         Text(
-                            text = "已取消局域网明文连接。家庭成员扫描管理员前端展示的「入家二维码」即可自动切换至家里闲置后端手机的专属 HTTPS 域名；多个家庭可在此共存并自由切换。",
+                            text = "口令码登录 / 加入家庭",
+                            fontWeight = FontWeight.SemiBold,
+                            style = MaterialTheme.typography.titleMedium
+                        )
+                        Text(
+                            text = "输入授权手机号与 32 位口令码，管理端校验通过后将自动切换专属家庭域名并接入聊天室（管理员与家庭成员各自使用独立口令码）。",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
-                    }
-                }
-            }
 
-            item {
-                SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-                    SegmentedButton(
-                        selected = connectMode == 0,
-                        onClick = {
-                            connectMode = 0
-                            localHint = null
-                        },
-                        shape = SegmentedButtonDefaults.itemShape(index = 0, count = 2)
-                    ) { Text("家人扫码加入") }
-                    SegmentedButton(
-                        selected = connectMode == 1,
-                        onClick = {
-                            connectMode = 1
-                            localHint = null
-                        },
-                        shape = SegmentedButtonDefaults.itemShape(index = 1, count = 2)
-                    ) { Text("建家管理员授权") }
-                }
-            }
+                        OutlinedTextField(
+                            value = phone,
+                            onValueChange = {
+                                phone = it
+                                localError = null
+                            },
+                            label = { Text("授权手机号") },
+                            placeholder = { Text("例如 13800138000") },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
+                            modifier = Modifier.fillMaxWidth(),
+                            singleLine = true
+                        )
 
-            if (connectMode == 0) {
-                item {
-                    OutlinedCard(shape = RoundedCornerShape(16.dp)) {
-                        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                            OutlinedTextField(
-                                value = passphrase,
-                                onValueChange = {
-                                    passphrase = it
-                                    localHint = null
-                                },
-                                label = { Text("家庭共享加密口令（可先扫码，稍后在注册页填写）") },
-                                visualTransformation = PasswordVisualTransformation(),
-                                modifier = Modifier.fillMaxWidth(),
-                                singleLine = true
+                        OutlinedTextField(
+                            value = passcode,
+                            onValueChange = {
+                                passcode = it
+                                localError = null
+                            },
+                            label = { Text("32 位口令码") },
+                            placeholder = { Text("粘贴管理端或管理员发放的 32 位口令码") },
+                            textStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace),
+                            modifier = Modifier.fillMaxWidth(),
+                            singleLine = true
+                        )
+
+                        OutlinedTextField(
+                            value = displayName,
+                            onValueChange = {
+                                displayName = it
+                                localError = null
+                            },
+                            label = { Text("聊天昵称（首次注册填写，已注册可留空）") },
+                            placeholder = { Text("例如：爸爸、妈妈、小宝") },
+                            modifier = Modifier.fillMaxWidth(),
+                            singleLine = true
+                        )
+
+                        OutlinedTextField(
+                            value = password,
+                            onValueChange = {
+                                password = it
+                                localError = null
+                            },
+                            label = { Text("登录密码（至少 4 位）") },
+                            visualTransformation = PasswordVisualTransformation(),
+                            modifier = Modifier.fillMaxWidth(),
+                            singleLine = true
+                        )
+
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable { showAdvanced = !showAdvanced }
+                                .padding(vertical = 4.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "高级设置（管理端地址与连通测试）",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
-                            Button(
-                                onClick = {
-                                    localHint = null
-                                    val options = ScanOptions().apply {
-                                        setDesiredBarcodeFormats(ScanOptions.QR_CODE)
-                                        setPrompt("请扫描管理员前端「家庭管理」中的入家二维码")
-                                        setBeepEnabled(false)
-                                        setOrientationLocked(false)
-                                    }
-                                    qrScannerLauncher.launch(options)
-                                },
-                                enabled = !state.loading,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(50.dp)
-                            ) {
-                                Icon(Icons.Default.QrCodeScanner, contentDescription = null)
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Text("扫描管理员入家二维码")
-                            }
-
-                            HorizontalDivider()
-
-                            OutlinedTextField(
-                                value = serverUrl,
-                                onValueChange = { serverUrl = it },
-                                label = { Text("或手动输入家庭 HTTPS 域名 / 粘贴 JOIN1: 入家码") },
-                                placeholder = { Text("例如：https://1.v0v0.cc.cd") },
-                                modifier = Modifier.fillMaxWidth(),
-                                singleLine = true
+                            Icon(
+                                imageVector = if (showAdvanced) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant
                             )
-                            OutlinedButton(
-                                onClick = { onConnectDirect(serverUrl, passphrase) },
-                                enabled = !state.loading,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(46.dp)
-                            ) {
-                                Icon(Icons.Default.Lock, contentDescription = null)
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Text(if (state.loading) "连接验证中..." else "连接家庭专属域名")
-                            }
+                        }
 
-                            localHint?.let { msg ->
-                                Text(
-                                    text = msg,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.error
+                        AnimatedVisibility(visible = showAdvanced) {
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                OutlinedTextField(
+                                    value = managerUrl,
+                                    onValueChange = { managerUrl = it },
+                                    label = { Text("管理端地址") },
+                                    modifier = Modifier.fillMaxWidth(),
+                                    singleLine = true
                                 )
+                                OutlinedButton(
+                                    onClick = { onTestManagerHealth(managerUrl) },
+                                    enabled = !state.loading,
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Text("检测管理端状态 (/api/health)")
+                                }
                             }
                         }
-                    }
-                }
-            } else {
-                item {
-                    OutlinedCard(shape = RoundedCornerShape(16.dp)) {
-                        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                            OutlinedTextField(
-                                value = managerUrl,
-                                onValueChange = { managerUrl = it },
-                                label = { Text("管理端地址 (TunnelOps)") },
-                                modifier = Modifier.fillMaxWidth(),
-                                singleLine = true
+
+                        localError?.let { msg ->
+                            Text(
+                                text = msg,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.error
                             )
-                            OutlinedTextField(
-                                value = authorizedPhone,
-                                onValueChange = { authorizedPhone = it },
-                                label = { Text("Bot 授权手机号 (如 13800138000)") },
-                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
-                                modifier = Modifier.fillMaxWidth(),
-                                singleLine = true
-                            )
-                            OutlinedTextField(
-                                value = passphrase,
-                                onValueChange = { passphrase = it },
-                                label = { Text("设定家庭共享加密口令 (E2EE 密钥)") },
-                                visualTransformation = PasswordVisualTransformation(),
-                                modifier = Modifier.fillMaxWidth(),
-                                singleLine = true
-                            )
-                            Button(
-                                onClick = {
-                                    onConnectViaManager(managerUrl, authorizedPhone, passphrase)
-                                },
-                                enabled = !state.loading,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(48.dp)
-                            ) {
-                                Icon(Icons.Default.Lock, contentDescription = null)
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Text(if (state.loading) "验证并获取隧道 Token..." else "登录管理端并获取专属域名")
-                            }
-                            TextButton(
-                                onClick = { onTestManagerHealth(managerUrl) },
-                                enabled = !state.loading,
-                                modifier = Modifier.align(Alignment.End)
-                            ) {
-                                Text("检测管理端状态 (/api/health)")
-                            }
+                        }
+
+                        Button(
+                            onClick = {
+                                val cleanPhone = HearthProtocol.normalizePhone(phone)
+                                val cleanPasscode = HearthProtocol.normalizePasscode(passcode)
+                                when {
+                                    cleanPhone.length < 5 ->
+                                        localError = "请输入有效的授权手机号（至少 5 位）"
+                                    cleanPasscode.length < 8 ->
+                                        localError = "请粘贴有效的 32 位口令码"
+                                    password.length < 4 ->
+                                        localError = "登录密码至少 4 位"
+                                    else -> {
+                                        localError = null
+                                        onConnectWithPasscode(
+                                            managerUrl,
+                                            cleanPhone,
+                                            cleanPasscode,
+                                            displayName,
+                                            password
+                                        )
+                                    }
+                                }
+                            },
+                            enabled = !state.loading,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                        ) {
+                            Icon(Icons.Default.Lock, contentDescription = null)
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(if (state.loading) "验证并连接家庭中..." else "验证口令码并进入家庭")
                         }
                     }
                 }
             }
 
-            if (state.serverUrl.isNotBlank() || state.receivedTunnelToken.isNotBlank() || state.savedAccounts.isNotEmpty()) {
+            if (state.serverUrl.isNotBlank() || state.savedAccounts.isNotEmpty()) {
                 item {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -468,12 +444,55 @@ private fun ConnectScreen(
                             onClick = { showResetAllConfirm = true },
                             enabled = !state.loading
                         ) {
-                            Text("清除全部已保存家庭与口令", color = MaterialTheme.colorScheme.error)
+                            Text("清除全部已保存家庭与密钥", color = MaterialTheme.colorScheme.error)
                         }
                     }
                 }
             }
         }
+    }
+
+    reloginTarget?.let { target ->
+        AlertDialog(
+            onDismissRequest = { reloginTarget = null },
+            title = {
+                Text(
+                    text = "重新登录 ${target.familyName.ifBlank { target.serverUrl }}",
+                    fontWeight = FontWeight.Bold
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = "账号：${target.displayName.ifBlank { target.phone }}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    OutlinedTextField(
+                        value = reloginPassword,
+                        onValueChange = { reloginPassword = it },
+                        label = { Text("请输入登录密码") },
+                        visualTransformation = PasswordVisualTransformation(),
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val pwd = reloginPassword
+                        val acc = target
+                        reloginTarget = null
+                        onReloginSavedAccount(acc, pwd)
+                    },
+                    enabled = !state.loading && reloginPassword.length >= 4
+                ) { Text("登录") }
+            },
+            dismissButton = {
+                TextButton(onClick = { reloginTarget = null }) { Text("取消") }
+            }
+        )
     }
 
     if (showResetAllConfirm) {
@@ -482,7 +501,7 @@ private fun ConnectScreen(
             title = { Text("清除全部已保存家庭？") },
             text = {
                 Text(
-                    text = "此操作会清除本机保存的全部 ${state.savedAccounts.size} 个家庭账号、连接地址、隧道凭证与本地加密口令，确定继续吗？",
+                    text = "此操作会清除本机保存的全部 ${state.savedAccounts.size} 个家庭账号、连接域名与本地会话密钥，确定继续吗？",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -504,490 +523,6 @@ private fun ConnectScreen(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun PairHandoffScreen(
-    state: ChatUiState,
-    onBack: () -> Unit,
-    onProceedToAuth: () -> Unit
-) {
-    val clipboard = LocalClipboardManager.current
-    var copiedLabel by remember { mutableStateOf<String?>(null) }
-    val expiryText = remember(state.expiresAt) {
-        val ts = state.expiresAt
-        if (ts == null) "永久有效"
-        else "到期时间：" + SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault()).format(Date(ts))
-    }
-
-    Scaffold(
-        containerColor = MaterialTheme.colorScheme.background,
-        topBar = {
-            TopAppBar(
-                colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.surface),
-                navigationIcon = {
-                    IconButton(onClick = onBack) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回修改管理端")
-                    }
-                },
-                title = { Text("复制凭证粘贴到后端", fontWeight = FontWeight.Bold) }
-            )
-        }
-    ) { innerPadding ->
-        LazyColumn(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(innerPadding)
-                .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp)
-        ) {
-            item {
-                Surface(
-                    shape = RoundedCornerShape(16.dp),
-                    color = Color(0xFF0F172A),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text(
-                            text = "TunnelOps 鉴权成功 · 已自动切换并断开管理端",
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.Bold,
-                            color = Color(0xFF5EEAD4)
-                        )
-                        Text(
-                            text = "专属公网地址：${state.serverUrl}",
-                            fontFamily = FontFamily.Monospace,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = Color.White
-                        )
-                        Text(
-                            text = "授权手机号 (AI 管理员)：${state.authorizedAccount} · $expiryText",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = Color(0xFFCBD5E1)
-                        )
-                        if (state.expectedFamilyId.isNotBlank()) {
-                            Text(
-                                text = "隧道 ID (家庭隔离标识)：${state.expectedFamilyId}",
-                                fontFamily = FontFamily.Monospace,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = Color(0xFF94A3B8)
-                            )
-                        }
-                    }
-                }
-            }
-
-            item {
-                val qrContent = remember(state.pairingBundle, state.receivedTunnelToken) {
-                    state.pairingBundle.ifBlank { state.receivedTunnelToken }
-                }
-                val qrBitmap = remember(qrContent) {
-                    QrCodeGenerator.generateBitmap(qrContent, 640)
-                }
-                OutlinedCard(shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth()) {
-                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                        Text("第 1 步：请家里闲置后端手机扫描配对二维码", fontWeight = FontWeight.SemiBold)
-                        Text(
-                            text = "此二维码含隧道 Token，仅限家里闲置后端手机扫描使用（请勿发给其他家人）。后端初始化并扫码后会自动以 HTTP/2 启动隧道并映射本地 ${HearthProtocol.DEFAULT_PORT} 端口。",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-
-                        if (qrBitmap != null) {
-                            Surface(
-                                shape = RoundedCornerShape(14.dp),
-                                color = Color.White,
-                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-                                modifier = Modifier.align(Alignment.CenterHorizontally)
-                            ) {
-                                Column(
-                                    modifier = Modifier.padding(14.dp),
-                                    horizontalAlignment = Alignment.CenterHorizontally,
-                                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
-                                    Image(
-                                        bitmap = qrBitmap.asImageBitmap(),
-                                        contentDescription = "后端扫码配对二维码",
-                                        modifier = Modifier.size(210.dp)
-                                    )
-                                    Text(
-                                        text = "HEARTH1 配对二维码 · 仅限闲置后端手机扫描",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                }
-                            }
-                        }
-
-                        Surface(
-                            shape = RoundedCornerShape(12.dp),
-                            color = MaterialTheme.colorScheme.surfaceVariant,
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                Text("Tunnel Token（映射端口 ${HearthProtocol.DEFAULT_PORT}）", style = MaterialTheme.typography.labelSmall)
-                                Text(
-                                    text = state.receivedTunnelToken,
-                                    fontFamily = FontFamily.Monospace,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    maxLines = 3
-                                )
-                            }
-                        }
-
-                        Button(
-                            onClick = {
-                                val textToCopy = state.pairingBundle.ifBlank { state.receivedTunnelToken }
-                                clipboard.setText(AnnotatedString(textToCopy))
-                                copiedLabel = "已复制完整配对包，请打开后端 APK 粘贴激活"
-                            },
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Icon(Icons.Default.ContentCopy, contentDescription = null)
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text("一键复制后端配对包（推荐）")
-                        }
-
-                        OutlinedButton(
-                            onClick = {
-                                clipboard.setText(AnnotatedString(state.receivedTunnelToken))
-                                copiedLabel = "已仅复制纯隧道 Token"
-                            },
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Icon(Icons.Default.Key, contentDescription = null)
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text("仅复制纯隧道 Token")
-                        }
-
-                        copiedLabel?.let { msg ->
-                            Text(msg, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
-                        }
-                    }
-                }
-            }
-
-            item {
-                OutlinedCard(shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth()) {
-                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                        Text("第 2 步：连接专属家庭域名", fontWeight = FontWeight.SemiBold)
-                        Text(
-                            text = "在后端粘贴并启动隧道后（如后端已运行同一隧道可直接点击），进入 ${state.serverUrl} 登录或激活管理员。",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        Button(
-                            onClick = onProceedToAuth,
-                            enabled = !state.loading,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(48.dp)
-                        ) {
-                            Text(if (state.loading) "正在连接专属域名..." else "后端已开启隧道，验证并进入登录")
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun AuthScreen(
-    state: ChatUiState,
-    onBack: () -> Unit,
-    onLogin: (String, String, String) -> Unit,
-    onRegister: (String, String, String, String, String) -> Unit
-) {
-    val serverInfo = state.serverInfo
-    val normAuth = HearthProtocol.normalizePhone(state.authorizedAccount)
-    val normAdmin = HearthProtocol.normalizePhone(serverInfo?.authorizedAdminAccount.orEmpty())
-    val needsAdminActivation = serverInfo != null &&
-        !serverInfo.adminRegistered &&
-        state.authorizedAccount.isNotBlank() &&
-        (state.authorizedAccount.equals(serverInfo.authorizedAdminAccount, ignoreCase = true) ||
-            (normAuth.isNotBlank() && normAuth.equals(normAdmin, ignoreCase = true)))
-
-    var mode by remember(needsAdminActivation, state.serverUrl) {
-        mutableIntStateOf(if (needsAdminActivation || state.authorizedAccount.isBlank()) 1 else 0)
-    }
-    var phone by remember(state.authorizedAccount, state.serverUrl) { mutableStateOf(state.authorizedAccount) }
-    var loginAccount by remember(state.authorizedAccount, state.serverUrl) { mutableStateOf(state.authorizedAccount) }
-    var displayName by remember(state.serverUrl) { mutableStateOf("") }
-    var roleLabel by remember(needsAdminActivation, state.serverUrl) {
-        mutableStateOf(if (needsAdminActivation) "管理员" else "家人")
-    }
-    var pin by remember(state.serverUrl) { mutableStateOf("") }
-    var confirmPin by remember(state.serverUrl) { mutableStateOf("") }
-    var passphrase by remember(state.familyPassphrase, state.serverUrl) { mutableStateOf(state.familyPassphrase) }
-    var showPassphraseField by remember(state.familyPassphrase, state.serverUrl) {
-        mutableStateOf(state.familyPassphrase.length < 4)
-    }
-    var localError by remember(state.serverUrl) { mutableStateOf<String?>(null) }
-
-    val normInputPhone = HearthProtocol.normalizePhone(phone)
-    val isCurrentAdminClaim = needsAdminActivation &&
-        ((normAdmin.isNotBlank() && normInputPhone.equals(normAdmin, ignoreCase = true)) ||
-            phone.trim().equals(serverInfo?.authorizedAdminAccount.orEmpty(), ignoreCase = true))
-    val registrationBlocked = serverInfo?.registrationLocked == true && !isCurrentAdminClaim
-
-    Scaffold(
-        containerColor = MaterialTheme.colorScheme.background,
-        topBar = {
-            TopAppBar(
-                colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.surface),
-                navigationIcon = {
-                    IconButton(onClick = onBack) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回")
-                    }
-                },
-                title = {
-                    Column {
-                        Text(state.serverInfo?.familyName ?: "注册或登录家庭", fontWeight = FontWeight.Bold)
-                        val subtitle = buildString {
-                            if (state.expectedFamilyId.isNotBlank()) append("家庭 ${state.expectedFamilyId} · ")
-                            append(state.serverUrl)
-                        }
-                        Text(
-                            text = subtitle,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                }
-            )
-        }
-    ) { innerPadding ->
-        LazyColumn(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(innerPadding)
-                .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp)
-        ) {
-            if (needsAdminActivation) {
-                item {
-                    Surface(
-                        shape = RoundedCornerShape(14.dp),
-                        color = Color(0xFFCCFBF1),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text(
-                            text = "检测到授权管理员「${state.authorizedAccount}」首次激活！请保留授权手机号，并设置您的聊天昵称（例如：爸爸）与登录密码。",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = Color(0xFF134E4A),
-                            modifier = Modifier.padding(14.dp)
-                        )
-                    }
-                }
-            } else if (mode == 1) {
-                item {
-                    Surface(
-                        shape = RoundedCornerShape(14.dp),
-                        color = Color(0xFFE0F2FE),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text(
-                            text = "安全验证：请填写管理员为您授权的手机号，并设置专属聊天昵称与密码（聊天室将显示您的昵称）。",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = Color(0xFF075985),
-                            modifier = Modifier.padding(14.dp)
-                        )
-                    }
-                }
-            }
-
-            if (registrationBlocked) {
-                item {
-                    Surface(
-                        shape = RoundedCornerShape(14.dp),
-                        color = Color(0xFFFEF3C7),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text(
-                            text = "管理员已开启「新成员锁定」，暂不接受新成员注册；已加入的家庭成员可直接登录。",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = Color(0xFF92400E),
-                            modifier = Modifier.padding(14.dp)
-                        )
-                    }
-                }
-            }
-
-            item {
-                SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-                    SegmentedButton(
-                        selected = mode == 0,
-                        onClick = {
-                            mode = 0
-                            localError = null
-                        },
-                        shape = SegmentedButtonDefaults.itemShape(index = 0, count = 2)
-                    ) { Text("已有账号登录") }
-                    SegmentedButton(
-                        selected = mode == 1,
-                        onClick = {
-                            mode = 1
-                            localError = null
-                        },
-                        shape = SegmentedButtonDefaults.itemShape(index = 1, count = 2)
-                    ) { Text(if (needsAdminActivation) "管理员首次激活" else "授权手机号注册") }
-                }
-            }
-
-            item {
-                OutlinedCard(shape = RoundedCornerShape(16.dp)) {
-                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                        if (mode == 1) {
-                            OutlinedTextField(
-                                value = phone,
-                                onValueChange = { phone = it },
-                                label = {
-                                    Text(
-                                        if (needsAdminActivation) "管理员授权手机号"
-                                        else "授权手机号（需管理员提前加入白名单）"
-                                    )
-                                },
-                                placeholder = { Text("例如 13612345678") },
-                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
-                                modifier = Modifier.fillMaxWidth(),
-                                singleLine = true
-                            )
-                            OutlinedTextField(
-                                value = displayName,
-                                onValueChange = { displayName = it },
-                                label = { Text("设置聊天昵称（在聊天室中展示）") },
-                                placeholder = { Text("例如：爸爸、妈妈、外婆") },
-                                modifier = Modifier.fillMaxWidth(),
-                                singleLine = true
-                            )
-                            OutlinedTextField(
-                                value = roleLabel,
-                                onValueChange = { roleLabel = it },
-                                label = { Text("家庭角色称呼（可选，如 妈妈）") },
-                                modifier = Modifier.fillMaxWidth(),
-                                singleLine = true
-                            )
-                        } else {
-                            OutlinedTextField(
-                                value = loginAccount,
-                                onValueChange = { loginAccount = it },
-                                label = { Text("授权手机号 或 聊天昵称") },
-                                placeholder = { Text("输入已注册的手机号或昵称") },
-                                modifier = Modifier.fillMaxWidth(),
-                                singleLine = true
-                            )
-                        }
-
-                        OutlinedTextField(
-                            value = pin,
-                            onValueChange = { pin = it },
-                            label = { Text(if (mode == 1) "设置登录密码 / PIN 码 (至少4位)" else "登录密码 / PIN 码") },
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
-                            visualTransformation = PasswordVisualTransformation(),
-                            modifier = Modifier.fillMaxWidth(),
-                            singleLine = true
-                        )
-
-                        if (mode == 1) {
-                            OutlinedTextField(
-                                value = confirmPin,
-                                onValueChange = { confirmPin = it },
-                                label = { Text("确认登录密码 / PIN 码") },
-                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
-                                visualTransformation = PasswordVisualTransformation(),
-                                modifier = Modifier.fillMaxWidth(),
-                                singleLine = true
-                            )
-                        }
-
-                        if (showPassphraseField) {
-                            OutlinedTextField(
-                                value = passphrase,
-                                onValueChange = { passphrase = it },
-                                label = { Text("家庭共享加密口令 (至少 4 位，需与管理员一致)") },
-                                placeholder = { Text("用于端到端加密，服务端不保存") },
-                                visualTransformation = PasswordVisualTransformation(),
-                                modifier = Modifier.fillMaxWidth(),
-                                singleLine = true
-                            )
-                        } else {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text(
-                                    text = "已预设家庭加密口令 (${passphrase.length} 位)",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                                TextButton(onClick = { showPassphraseField = true }) {
-                                    Text("修改口令")
-                                }
-                            }
-                        }
-
-                        localError?.let { err ->
-                            Text(err, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
-                        }
-
-                        Button(
-                            onClick = {
-                                if (passphrase.trim().length < 4) {
-                                    showPassphraseField = true
-                                    localError = "请输入至少 4 位的家庭共享加密口令（向管理员索取）"
-                                    return@Button
-                                }
-                                if (mode == 0) {
-                                    if (loginAccount.trim().length < 2 || pin.length < 4) {
-                                        localError = "请输入已注册的手机号或昵称，以及至少 4 位密码"
-                                        return@Button
-                                    }
-                                    localError = null
-                                    onLogin(loginAccount, pin, passphrase)
-                                } else {
-                                    if (registrationBlocked) {
-                                        localError = "管理员已锁定新成员加入，请联系家庭管理员解锁后再试"
-                                        return@Button
-                                    }
-                                    if (HearthProtocol.normalizePhone(phone).length < 5) {
-                                        localError = "请输入管理员已授权的手机号（至少 5 位）"
-                                        return@Button
-                                    }
-                                    if (displayName.trim().length < 2 || pin.length < 4) {
-                                        localError = "聊天昵称至少 2 字，登录密码至少 4 位"
-                                        return@Button
-                                    }
-                                    if (pin != confirmPin) {
-                                        localError = "两次输入的密码不一致"
-                                        return@Button
-                                    }
-                                    localError = null
-                                    onRegister(phone, displayName, roleLabel, pin, passphrase)
-                                }
-                            },
-                            enabled = !state.loading && !(mode == 1 && registrationBlocked),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(48.dp)
-                        ) {
-                            Text(
-                                when {
-                                    mode == 0 -> "登录进入家庭聊天室"
-                                    isCurrentAdminClaim -> "设置昵称密码并激活管理员"
-                                    registrationBlocked -> "新成员注册已锁定"
-                                    else -> "验证授权手机号并加入聊天室"
-                                }
-                            )
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
 private fun RoomsScreen(
     state: ChatUiState,
     onOpenRoom: (RoomDto) -> Unit,
@@ -996,6 +531,7 @@ private fun RoomsScreen(
     onUpdatePassphrase: (String) -> Unit,
     onOpenAdminConsole: () -> Unit,
     onSwitchAccount: (String) -> Unit,
+    onReloginSavedAccount: (SavedFamilyAccount, String) -> Unit,
     onStartAddAccount: () -> Unit,
     onRemoveAccount: (String) -> Unit,
     onLogout: () -> Unit
@@ -1003,6 +539,8 @@ private fun RoomsScreen(
     var showCreateDialog by remember { mutableStateOf(false) }
     var showSecurityDialog by remember { mutableStateOf(false) }
     var showAccountSwitcherDialog by remember { mutableStateOf(false) }
+    var reloginTarget by remember { mutableStateOf<SavedFamilyAccount?>(null) }
+    var reloginPassword by remember { mutableStateOf("") }
     val isAdmin = state.currentUser?.isAdmin == true
 
     Scaffold(
@@ -1033,14 +571,14 @@ private fun RoomsScreen(
                         TextButton(onClick = onOpenAdminConsole) {
                             Icon(Icons.Default.AdminPanelSettings, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(modifier = Modifier.width(4.dp))
-                            Text("管理")
+                            Text("授权")
                         }
                     }
                     IconButton(onClick = { showAccountSwitcherDialog = true }) {
                         Icon(Icons.Default.SwapHoriz, contentDescription = "切换家庭与账号")
                     }
                     IconButton(onClick = { showSecurityDialog = true }) {
-                        Icon(Icons.Default.Key, contentDescription = "密码与家庭加密口令")
+                        Icon(Icons.Default.Key, contentDescription = "修改密码与安全设置")
                     }
                     IconButton(onClick = onLogout) {
                         Icon(Icons.AutoMirrored.Filled.ExitToApp, contentDescription = "退出当前登录")
@@ -1141,7 +679,7 @@ private fun RoomsScreen(
         var newPassphrase by remember(state.familyPassphrase) { mutableStateOf(state.familyPassphrase) }
         AlertDialog(
             onDismissRequest = { showSecurityDialog = false },
-            title = { Text("安全与口令设置") },
+            title = { Text("账号安全设置") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
@@ -1149,40 +687,38 @@ private fun RoomsScreen(
                             selected = securityTab == 0,
                             onClick = { securityTab = 0 },
                             shape = SegmentedButtonDefaults.itemShape(index = 0, count = 2)
-                        ) { Text("修改登录 PIN") }
+                        ) { Text("修改登录密码") }
                         SegmentedButton(
                             selected = securityTab == 1,
                             onClick = { securityTab = 1 },
                             shape = SegmentedButtonDefaults.itemShape(index = 1, count = 2)
-                        ) { Text("家庭加密口令") }
+                        ) { Text("端到端密钥") }
                     }
                     if (securityTab == 0) {
                         OutlinedTextField(
                             value = currentPin,
                             onValueChange = { currentPin = it },
-                            label = { Text("当前 PIN 码") },
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+                            label = { Text("当前登录密码") },
                             visualTransformation = PasswordVisualTransformation(),
                             singleLine = true
                         )
                         OutlinedTextField(
                             value = newPin,
                             onValueChange = { newPin = it },
-                            label = { Text("新 PIN 码（至少 4 位）") },
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+                            label = { Text("新登录密码（至少 4 位）") },
                             visualTransformation = PasswordVisualTransformation(),
                             singleLine = true
                         )
                     } else {
                         Text(
-                            text = "当更换家庭或消息提示「解密失败」时，可在此输入管理员统一的端到端加密口令。",
+                            text = "本机端到端加密密钥在登录时自动从家庭后端同步；一般无需手动修改。",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                         OutlinedTextField(
                             value = newPassphrase,
                             onValueChange = { newPassphrase = it },
-                            label = { Text("家庭共享加密口令（至少 4 位）") },
+                            label = { Text("端到端加密密钥（至少 4 位）") },
                             visualTransformation = PasswordVisualTransformation(),
                             singleLine = true
                         )
@@ -1199,7 +735,7 @@ private fun RoomsScreen(
                             }
                         },
                         enabled = currentPin.isNotBlank() && newPin.length >= 4
-                    ) { Text("确认修改 PIN") }
+                    ) { Text("确认修改") }
                 } else {
                     TextButton(
                         onClick = {
@@ -1209,7 +745,7 @@ private fun RoomsScreen(
                             }
                         },
                         enabled = newPassphrase.trim().length >= 4
-                    ) { Text("更新加密口令") }
+                    ) { Text("更新密钥") }
                 }
             },
             dismissButton = {
@@ -1263,7 +799,7 @@ private fun RoomsScreen(
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(
-                        text = "点击任意已保存的家庭即可切换至对应加密聊天室；点击下方按钮可扫码加入新家庭。",
+                        text = "点击已保存的家庭即可切换，或点击下方按钮使用新口令码加入家庭。",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -1281,7 +817,12 @@ private fun RoomsScreen(
                                 enabled = !state.loading,
                                 onSelect = {
                                     showAccountSwitcherDialog = false
-                                    onSwitchAccount(account.accountKey)
+                                    if (account.token.isNotBlank()) {
+                                        onSwitchAccount(account.accountKey)
+                                    } else if (account.serverUrl.isNotBlank()) {
+                                        reloginPassword = ""
+                                        reloginTarget = account
+                                    }
                                 },
                                 onRemove = { onRemoveAccount(account.accountKey) }
                             )
@@ -1298,13 +839,44 @@ private fun RoomsScreen(
                 ) {
                     Icon(Icons.Default.PersonAdd, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(modifier = Modifier.width(6.dp))
-                    Text("添加家庭账号")
+                    Text("加入新家庭")
                 }
             },
             dismissButton = {
                 TextButton(onClick = { showAccountSwitcherDialog = false }) {
                     Text("关闭")
                 }
+            }
+        )
+    }
+
+    reloginTarget?.let { target ->
+        AlertDialog(
+            onDismissRequest = { reloginTarget = null },
+            title = { Text("重新登录 ${target.familyName.ifBlank { target.serverUrl }}", fontWeight = FontWeight.Bold) },
+            text = {
+                OutlinedTextField(
+                    value = reloginPassword,
+                    onValueChange = { reloginPassword = it },
+                    label = { Text("请输入登录密码") },
+                    visualTransformation = PasswordVisualTransformation(),
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val pwd = reloginPassword
+                        val acc = target
+                        reloginTarget = null
+                        onReloginSavedAccount(acc, pwd)
+                    },
+                    enabled = !state.loading && reloginPassword.length >= 4
+                ) { Text("登录") }
+            },
+            dismissButton = {
+                TextButton(onClick = { reloginTarget = null }) { Text("取消") }
             }
         )
     }
@@ -1322,9 +894,10 @@ private fun SavedAccountRow(
         account.expectedFamilyId.ifBlank { account.serverUrl }
     }
     val memberLabel = buildString {
-        append(account.displayName.ifBlank { "待完成登录" })
+        append(account.displayName.ifBlank { account.phone.ifBlank { "待完成登录" } })
         if (account.roleLabel.isNotBlank()) append(" · ${account.roleLabel}")
         if (account.isAdmin) append(" (管理员)")
+        if (account.token.isBlank()) append(" · 需验证密码")
     }
     OutlinedCard(
         shape = RoundedCornerShape(14.dp),
@@ -1403,6 +976,7 @@ private fun AdminConsoleScreen(
     onBack: () -> Unit,
     onRefresh: () -> Unit,
     onAuthorizePhone: (String, String) -> Unit,
+    onResyncPhone: (String) -> Unit,
     onRevokeAuthorizedPhone: (String) -> Unit,
     onToggleLock: (Boolean) -> Unit,
     onResetMemberPin: (String, String) -> Unit,
@@ -1416,22 +990,6 @@ private fun AdminConsoleScreen(
     var deletingMember by remember { mutableStateOf<MemberDto?>(null) }
     var newPinInput by remember { mutableStateOf("") }
 
-    // QR intentionally contains ONLY the domain + familyId + familyName (no secret inviteCode/token).
-    // Even if leaked, only pre-authorized phone numbers in the server allowlist can register.
-    val joinPayload = remember(state.serverUrl, overview?.familyId, overview?.familyName) {
-        if (overview == null) ""
-        else FamilyInviteCodec.encode(
-            FamilyInvitePayload(
-                serverUrl = state.serverUrl,
-                familyId = overview.familyId,
-                familyName = overview.familyName
-            )
-        )
-    }
-    val joinQrBitmap = remember(joinPayload) {
-        if (joinPayload.isBlank()) null else QrCodeGenerator.generateBitmap(joinPayload, 640)
-    }
-
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
         topBar = {
@@ -1444,9 +1002,9 @@ private fun AdminConsoleScreen(
                 },
                 title = {
                     Column {
-                        Text("家庭管理控制台", fontWeight = FontWeight.Bold)
+                        Text("管理员成员授权中心", fontWeight = FontWeight.Bold)
                         Text(
-                            text = "仅家庭管理员可见 · 授权家人手机号并生成防泄露入家码",
+                            text = "仅家庭管理员可见 · 生成成员专属 32 位口令码并同步管理端",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -1476,7 +1034,7 @@ private fun AdminConsoleScreen(
                     ) {
                         Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             Text(
-                                text = "${overview.familyName} · 专属后端状态",
+                                text = "${overview.familyName} · 管理员控制台",
                                 style = MaterialTheme.typography.titleSmall,
                                 fontWeight = FontWeight.Bold,
                                 color = Color(0xFF5EEAD4)
@@ -1494,7 +1052,7 @@ private fun AdminConsoleScreen(
                                 color = Color(0xFF94A3B8)
                             )
                             Text(
-                                text = "成员 ${overview.memberCount} · 白名单 ${overview.authorizedPhones.size} · 频道 ${overview.roomCount} · 密文 ${overview.messageCount}",
+                                text = "成员 ${overview.memberCount} · 已授权 ${overview.authorizedPhones.size} · 频道 ${overview.roomCount} · 密文 ${overview.messageCount}",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = Color(0xFFCBD5E1)
                             )
@@ -1505,9 +1063,9 @@ private fun AdminConsoleScreen(
                 item {
                     OutlinedCard(shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth()) {
                         Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                            Text("授权家人手机号并生成入家二维码", fontWeight = FontWeight.SemiBold)
+                            Text("授权家庭成员手机号并生成 32 位口令码", fontWeight = FontWeight.SemiBold)
                             Text(
-                                text = "请先输入并授权要邀请的家人手机号，再让对方扫描下方二维码。此二维码不含免密凭证与隧道 Token，即使泄露，未授权手机号也无法注册加入。",
+                                text = "为每位家人生成独立 32 位口令码（与管理员口令完全隔离），自动保存至家庭后端并同步到管理端。把「手机号 + 口令码」发给家人即可注册登录。",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -1515,7 +1073,7 @@ private fun AdminConsoleScreen(
                             OutlinedTextField(
                                 value = authPhoneInput,
                                 onValueChange = { authPhoneInput = it },
-                                label = { Text("授权家人手机号") },
+                                label = { Text("家人手机号") },
                                 placeholder = { Text("例如 13612345678") },
                                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
                                 singleLine = true,
@@ -1524,7 +1082,7 @@ private fun AdminConsoleScreen(
                             OutlinedTextField(
                                 value = authNoteInput,
                                 onValueChange = { authNoteInput = it },
-                                label = { Text("成员备注（可选，如 妈妈）") },
+                                label = { Text("成员称呼备注（可选，如 妈妈）") },
                                 singleLine = true,
                                 modifier = Modifier.fillMaxWidth()
                             )
@@ -1544,50 +1102,75 @@ private fun AdminConsoleScreen(
                             ) {
                                 Icon(Icons.Default.PersonAdd, contentDescription = null, modifier = Modifier.size(18.dp))
                                 Spacer(modifier = Modifier.width(6.dp))
-                                Text("授权手机号并生成入家二维码")
+                                Text("授权并生成 32 位口令码")
                             }
 
-                            if (joinQrBitmap != null) {
+                            state.latestAuthorizedPhone?.let { latest ->
                                 Surface(
                                     shape = RoundedCornerShape(14.dp),
-                                    color = Color.White,
-                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-                                    modifier = Modifier.align(Alignment.CenterHorizontally)
+                                    color = Color(0xFFF0FDF4),
+                                    border = BorderStroke(1.dp, Color(0xFF86EFAC)),
+                                    modifier = Modifier.fillMaxWidth()
                                 ) {
                                     Column(
                                         modifier = Modifier.padding(14.dp),
-                                        horizontalAlignment = Alignment.CenterHorizontally,
-                                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                                        verticalArrangement = Arrangement.spacedBy(8.dp)
                                     ) {
-                                        Image(
-                                            bitmap = joinQrBitmap.asImageBitmap(),
-                                            contentDescription = "家人入家二维码",
-                                            modifier = Modifier.size(210.dp)
-                                        )
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Text(
+                                                text = "最新生成：${latest.phone}",
+                                                fontWeight = FontWeight.Bold,
+                                                color = Color(0xFF166534)
+                                            )
+                                            Text(
+                                                text = if (latest.syncedToManager) "已同步管理端" else "待同步管理端",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = if (latest.syncedToManager) Color(0xFF15803D) else Color(0xFFB45309)
+                                            )
+                                        }
                                         Text(
-                                            text = "仅限白名单手机号注册（已授权 ${overview.authorizedPhones.size} 个）",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            fontWeight = FontWeight.SemiBold,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            text = latest.passcode,
+                                            fontFamily = FontFamily.Monospace,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = Color(0xFF0F172A)
                                         )
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            OutlinedButton(
+                                                onClick = {
+                                                    val copyText = "手机号：${latest.phone}\n32位口令码：${latest.passcode}"
+                                                    clipboard.setText(AnnotatedString(copyText))
+                                                },
+                                                modifier = Modifier.weight(1f)
+                                            ) {
+                                                Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+                                                Spacer(modifier = Modifier.width(6.dp))
+                                                Text("复制手机号+口令码")
+                                            }
+                                            if (!latest.syncedToManager) {
+                                                OutlinedButton(
+                                                    onClick = { onResyncPhone(latest.phone) },
+                                                    enabled = !state.loading
+                                                ) {
+                                                    Text("重新同步")
+                                                }
+                                            }
+                                        }
                                     }
                                 }
-                            }
-
-                            OutlinedButton(
-                                onClick = { clipboard.setText(AnnotatedString(joinPayload)) },
-                                enabled = joinPayload.isNotBlank(),
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text("复制入家二维码链接 (JOIN1)")
                             }
 
                             if (overview.authorizedPhones.isNotEmpty()) {
                                 HorizontalDivider()
                                 Text(
-                                    text = "已授权手机号白名单 (${overview.authorizedPhones.size})",
+                                    text = "已授权成员白名单 (${overview.authorizedPhones.size})",
                                     style = MaterialTheme.typography.labelMedium,
                                     fontWeight = FontWeight.SemiBold
                                 )
@@ -1597,39 +1180,97 @@ private fun AdminConsoleScreen(
                                 overview.authorizedPhones.forEach { entry ->
                                     val isAdminPhone = normAdminPhone.isNotBlank() &&
                                         HearthProtocol.normalizePhone(entry.phone) == normAdminPhone
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    Surface(
+                                        shape = RoundedCornerShape(12.dp),
+                                        color = MaterialTheme.colorScheme.surfaceVariant,
+                                        modifier = Modifier.fillMaxWidth()
                                     ) {
-                                        Column(modifier = Modifier.weight(1f)) {
-                                            Text(
-                                                text = if (isAdminPhone) "${entry.phone}（管理员）" else entry.phone,
-                                                fontFamily = FontFamily.Monospace,
-                                                fontWeight = FontWeight.SemiBold
-                                            )
-                                            val noteText = if (entry.note.isNotBlank()) "${entry.note} · " else ""
-                                            val statusText = if (!entry.usedByDisplayName.isNullOrBlank()) {
-                                                "已绑定昵称：${entry.usedByDisplayName}"
-                                            } else {
-                                                "待扫码注册加入"
-                                            }
-                                            Text(
-                                                text = "$noteText$statusText",
-                                                style = MaterialTheme.typography.bodySmall,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                                            )
-                                        }
-                                        if (!isAdminPhone) {
-                                            IconButton(
-                                                onClick = { onRevokeAuthorizedPhone(entry.phone) },
-                                                enabled = !state.loading
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(12.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.SpaceBetween
+                                        ) {
+                                            Column(
+                                                modifier = Modifier.weight(1f),
+                                                verticalArrangement = Arrangement.spacedBy(3.dp)
                                             ) {
-                                                Icon(
-                                                    Icons.Default.Delete,
-                                                    contentDescription = "撤销手机号授权",
-                                                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                                Row(
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                                ) {
+                                                    Text(
+                                                        text = if (isAdminPhone) "${entry.phone}（管理员）" else entry.phone,
+                                                        fontFamily = FontFamily.Monospace,
+                                                        fontWeight = FontWeight.SemiBold
+                                                    )
+                                                    if (!isAdminPhone) {
+                                                        Text(
+                                                            text = if (entry.syncedToManager) "已同步管理端" else "待同步",
+                                                            style = MaterialTheme.typography.labelSmall,
+                                                            color = if (entry.syncedToManager) Color(0xFF15803D) else Color(0xFFB45309)
+                                                        )
+                                                    }
+                                                }
+                                                val noteText = if (entry.note.isNotBlank()) "${entry.note} · " else ""
+                                                val statusText = if (!entry.usedByDisplayName.isNullOrBlank()) {
+                                                    "已绑定昵称：${entry.usedByDisplayName}"
+                                                } else {
+                                                    "待家人首次登录激活"
+                                                }
+                                                Text(
+                                                    text = "$noteText$statusText",
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
                                                 )
+                                                if (!isAdminPhone && entry.passcode.isNotBlank()) {
+                                                    Text(
+                                                        text = "口令：${entry.passcode}",
+                                                        fontFamily = FontFamily.Monospace,
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = MaterialTheme.colorScheme.onSurface
+                                                    )
+                                                }
+                                            }
+                                            if (!isAdminPhone) {
+                                                Row {
+                                                    if (entry.passcode.isNotBlank()) {
+                                                        IconButton(
+                                                            onClick = {
+                                                                val copyText = "手机号：${entry.phone}\n32位口令码：${entry.passcode}"
+                                                                clipboard.setText(AnnotatedString(copyText))
+                                                            }
+                                                        ) {
+                                                            Icon(
+                                                                Icons.Default.ContentCopy,
+                                                                contentDescription = "复制成员手机号与口令码"
+                                                            )
+                                                        }
+                                                    }
+                                                    if (!entry.syncedToManager) {
+                                                        IconButton(
+                                                            onClick = { onResyncPhone(entry.phone) },
+                                                            enabled = !state.loading
+                                                        ) {
+                                                            Icon(
+                                                                Icons.Default.Refresh,
+                                                                contentDescription = "重新同步管理端",
+                                                                tint = Color(0xFFB45309)
+                                                            )
+                                                        }
+                                                    }
+                                                    IconButton(
+                                                        onClick = { onRevokeAuthorizedPhone(entry.phone) },
+                                                        enabled = !state.loading
+                                                    ) {
+                                                        Icon(
+                                                            Icons.Default.Delete,
+                                                            contentDescription = "撤销手机号授权",
+                                                            tint = MaterialTheme.colorScheme.error
+                                                        )
+                                                    }
+                                                }
                                             }
                                         }
                                     }
@@ -1651,7 +1292,7 @@ private fun AdminConsoleScreen(
                             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                 Text("锁定新成员加入", fontWeight = FontWeight.SemiBold)
                                 Text(
-                                    text = "家人全部进群后建议开启，锁定期间即使白名单内未注册的手机号也无法新注册",
+                                    text = "家人全部进群后建议开启，锁定期间即使已有口令码的未注册手机号也无法新注册",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
@@ -1703,7 +1344,7 @@ private fun AdminConsoleScreen(
                                     newPinInput = ""
                                 }
                             ) {
-                                Icon(Icons.Default.LockReset, contentDescription = "重置 PIN 码")
+                                Icon(Icons.Default.LockReset, contentDescription = "重置登录密码")
                             }
                             if (!isSelf && !member.isAdmin) {
                                 IconButton(onClick = { deletingMember = member }) {
@@ -1724,13 +1365,12 @@ private fun AdminConsoleScreen(
     resettingMember?.let { member ->
         AlertDialog(
             onDismissRequest = { resettingMember = null },
-            title = { Text("重置「${member.displayName}」的 PIN 码") },
+            title = { Text("重置「${member.displayName}」的登录密码") },
             text = {
                 OutlinedTextField(
                     value = newPinInput,
                     onValueChange = { newPinInput = it },
-                    label = { Text("新 PIN 码（至少 4 位）") },
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+                    label = { Text("新登录密码（至少 4 位）") },
                     visualTransformation = PasswordVisualTransformation(),
                     singleLine = true
                 )
@@ -1755,7 +1395,7 @@ private fun AdminConsoleScreen(
         AlertDialog(
             onDismissRequest = { deletingMember = null },
             title = { Text("移除家庭成员「${member.displayName}」？") },
-            text = { Text("移除后该成员将立即下线，同时撤销其手机号入家授权。", style = MaterialTheme.typography.bodySmall) },
+            text = { Text("移除后该成员将立即下线，同时从后端和管理端撤销其授权口令。", style = MaterialTheme.typography.bodySmall) },
             confirmButton = {
                 TextButton(
                     onClick = {
@@ -1813,7 +1453,7 @@ private fun ChatScreen(
                 },
                 actions = {
                     IconButton(onClick = { showPassphraseDialog = true }) {
-                        Icon(Icons.Default.Key, contentDescription = "修改家庭加密口令")
+                        Icon(Icons.Default.Key, contentDescription = "端到端密钥设置")
                     }
                 }
             )
@@ -1837,13 +1477,13 @@ private fun ChatScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            text = "部分消息提示解密失败，可能是本机家庭加密口令与发送方不一致。",
+                            text = "部分消息提示解密失败，可能是本机端到端密钥不同步。",
                             style = MaterialTheme.typography.bodySmall,
                             color = Color(0xFF92400E),
                             modifier = Modifier.weight(1f)
                         )
                         Text(
-                            text = "修改口令",
+                            text = "设置密钥",
                             style = MaterialTheme.typography.labelMedium,
                             fontWeight = FontWeight.Bold,
                             color = Color(0xFFB45309)
@@ -1907,18 +1547,18 @@ private fun ChatScreen(
         var newPassphrase by remember(state.familyPassphrase) { mutableStateOf(state.familyPassphrase) }
         AlertDialog(
             onDismissRequest = { showPassphraseDialog = false },
-            title = { Text("更新本机家庭加密口令") },
+            title = { Text("更新本机端到端加密密钥") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
-                        text = "请输入管理员设定的家庭共享加密口令（至少 4 位），保存后立即重新解密当前频道历史记录。",
+                        text = "登录时系统已自动同步密钥，仅在异常解密失败时才需手动核对更新。",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     OutlinedTextField(
                         value = newPassphrase,
                         onValueChange = { newPassphrase = it },
-                        label = { Text("家庭共享加密口令") },
+                        label = { Text("端到端加密密钥") },
                         visualTransformation = PasswordVisualTransformation(),
                         singleLine = true
                     )
@@ -1983,7 +1623,7 @@ private fun MessageBubble(message: DecryptedMessage, isMine: Boolean) {
                     else -> MaterialTheme.colorScheme.surface
                 },
                 border = if (!isMine && !message.decryptFailed) {
-                    androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
+                    BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
                 } else null,
                 modifier = Modifier.widthIn(max = 280.dp)
             ) {

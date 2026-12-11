@@ -6,6 +6,10 @@ plugins {
     alias(libs.plugins.ksp)
 }
 
+fun escapeBuildConfig(raw: String): String {
+    return raw.replace("\\", "\\\\").replace("\"", "\\\"")
+}
+
 android {
     namespace = "com.familychat.server"
     compileSdk = 35
@@ -23,6 +27,12 @@ android {
             .ifBlank { "1.3.0" }
         versionCode = resolvedVersionCode
         versionName = resolvedVersionName
+
+        val managerUrl = providers.gradleProperty("MANAGEMENT_PORTAL_URL")
+            .orElse(providers.environmentVariable("MANAGEMENT_PORTAL_URL"))
+            .getOrElse("https://v0v0.cc.cd")
+            .ifBlank { "https://v0v0.cc.cd" }
+        buildConfigField("String", "MANAGEMENT_PORTAL_URL", "\"${escapeBuildConfig(managerUrl)}\"")
 
         ndk {
             abiFilters += listOf("arm64-v8a")
@@ -109,10 +119,6 @@ dependencies {
     implementation(libs.mediapipe.tasks.genai)
     implementation(libs.mlkit.text.recognition)
     implementation(libs.mlkit.text.recognition.chinese)
-
-    // QR Code Scanning (pairing with Frontend APK)
-    implementation(libs.zxing.core)
-    implementation(libs.zxing.android.embedded)
 
     debugImplementation(libs.androidx.ui.tooling)
 }

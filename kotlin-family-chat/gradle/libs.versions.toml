@@ -15,8 +15,6 @@ datastore = "1.1.1"
 slf4jAndroid = "1.7.36"
 mediapipeGenAi = "0.10.22"
 mlkitText = "16.0.1"
-zxingCore = "3.5.3"
-zxingEmbedded = "4.3.0"
 
 [libraries]
 kotlinx-serialization-json = { module = "org.jetbrains.kotlinx:kotlinx-serialization-json", version.ref = "kotlinxSerialization" }
@@ -61,10 +59,6 @@ androidx-material3 = { module = "androidx.compose.material3:material3" }
 androidx-material-icons-extended = { module = "androidx.compose.material:material-icons-extended" }
 androidx-navigation-compose = { module = "androidx.navigation:navigation-compose", version.ref = "navigationCompose" }
 androidx-datastore-preferences = { module = "androidx.datastore:datastore-preferences", version.ref = "datastore" }
-
-# QR Code Generation & Scanning
-zxing-core = { module = "com.google.zxing:core", version.ref = "zxingCore" }
-zxing-android-embedded = { module = "com.journeyapps:zxing-android-embedded", version.ref = "zxingEmbedded" }
 
 [plugins]
 android-application = { id = "com.android.application", version.ref = "agp" }

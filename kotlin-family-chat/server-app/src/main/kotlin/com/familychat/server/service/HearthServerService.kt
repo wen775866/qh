@@ -10,17 +10,19 @@ import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
+import com.familychat.server.BuildConfig
 import com.familychat.server.data.AuthorizedPhoneEntity
+import com.familychat.server.data.MemberEntity
 import com.familychat.server.data.ServerConfigEntity
 import com.familychat.server.data.ServerDatabase
 import com.familychat.server.network.KtorChatEngine
+import com.familychat.server.network.ManagerPortalClient
 import com.familychat.server.security.AuthSecurity
 import com.familychat.server.tunnel.CloudflareTunnelManager
 import com.familychat.server.tunnel.TunnelKind
 import com.familychat.server.tunnel.TunnelRuntimeState
-import com.familychat.shared.BackendProvisionPayload
 import com.familychat.shared.HearthProtocol
-import com.familychat.shared.PairingBundleCodec
+import com.familychat.shared.MemberSyncRequest
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -31,6 +33,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import java.util.UUID
 
 data class ServerRuntimeState(
     val running: Boolean = false,
@@ -42,6 +45,7 @@ data class ServerRuntimeState(
     val registrationLocked: Boolean = false,
     val boundFamilyId: String = "",
     val authorizedAdminAccount: String = "",
+    val managerUrl: String = BuildConfig.MANAGEMENT_PORTAL_URL.ifBlank { HearthProtocol.DEFAULT_MANAGER_URL },
     val tunnel: TunnelRuntimeState = TunnelRuntimeState(),
     val savedTunnelDomain: String = "",
     val savedTunnelToken: String = "",
@@ -65,6 +69,9 @@ class HearthServerService : Service() {
             db = db,
             onRegistrationLockChanged = { locked ->
                 _runtimeState.value = _runtimeState.value.copy(registrationLocked = locked)
+            },
+            onSyncMemberToManager = { action, memberPhone, memberPasscode ->
+                syncMemberWithManager(action, memberPhone, memberPasscode)
             }
         )
         tunnelManager = CloudflareTunnelManager(this, serviceScope)
@@ -75,10 +82,13 @@ class HearthServerService : Service() {
             val configDao = db.configDao()
             val savedFamily = configDao.getValue(KtorChatEngine.KEY_FAMILY_NAME) ?: "温暖一家"
             val savedPort = configDao.getValue(KEY_SAVED_PORT)?.toIntOrNull() ?: HearthProtocol.DEFAULT_PORT
-            val savedDomain = configDao.getValue(KEY_TUNNEL_DOMAIN) ?: ""
-            val savedToken = configDao.getValue(KEY_TUNNEL_TOKEN) ?: ""
+            val savedDomain = configDao.getValue(KtorChatEngine.KEY_TUNNEL_DOMAIN) ?: ""
+            val savedToken = configDao.getValue(KtorChatEngine.KEY_TUNNEL_TOKEN) ?: ""
             val savedFamilyId = configDao.getValue(KtorChatEngine.KEY_FAMILY_ID) ?: ""
             val savedAdmin = configDao.getValue(KtorChatEngine.KEY_AUTHORIZED_ADMIN) ?: ""
+            val savedManagerUrl = configDao.getValue(KtorChatEngine.KEY_MANAGER_URL)
+                ?.ifBlank { null }
+                ?: BuildConfig.MANAGEMENT_PORTAL_URL.ifBlank { HearthProtocol.DEFAULT_MANAGER_URL }
             val isPaired = configDao.getValue(KtorChatEngine.KEY_PAIRED) == "true"
             val registrationLocked = configDao.getValue(KtorChatEngine.KEY_REGISTRATION_LOCKED) == "true"
 
@@ -89,6 +99,7 @@ class HearthServerService : Service() {
                 registrationLocked = registrationLocked,
                 boundFamilyId = savedFamilyId,
                 authorizedAdminAccount = savedAdmin,
+                managerUrl = savedManagerUrl,
                 savedTunnelDomain = savedDomain,
                 savedTunnelToken = savedToken
             )
@@ -131,6 +142,33 @@ class HearthServerService : Service() {
                 startServer(port, familyName)
             }
 
+            ACTION_ACTIVATE_BACKEND -> {
+                val phone = intent.getStringExtra(EXTRA_PHONE) ?: ""
+                val passcode = intent.getStringExtra(EXTRA_PASSCODE) ?: ""
+                val displayName = intent.getStringExtra(EXTRA_DISPLAY_NAME) ?: ""
+                val password = intent.getStringExtra(EXTRA_PASSWORD) ?: ""
+                val managerUrl = intent.getStringExtra(EXTRA_MANAGER_URL)
+                    ?: BuildConfig.MANAGEMENT_PORTAL_URL.ifBlank { HearthProtocol.DEFAULT_MANAGER_URL }
+                val familyName = intent.getStringExtra(EXTRA_FAMILY_NAME) ?: "温暖一家"
+                val domain = intent.getStringExtra(EXTRA_TUNNEL_DOMAIN) ?: ""
+                val token = intent.getStringExtra(EXTRA_TUNNEL_TOKEN) ?: ""
+                val familyId = intent.getStringExtra(EXTRA_FAMILY_ID) ?: ""
+                startForeground(NOTIFICATION_ID, buildNotification("正在激活家庭服务与 Cloudflare 隧道..."))
+                serviceScope.launch {
+                    activateBackendFromManager(
+                        phone = phone,
+                        passcode = passcode,
+                        displayName = displayName,
+                        password = password,
+                        managerUrl = managerUrl,
+                        familyName = familyName,
+                        tunnelDomain = domain,
+                        tunnelToken = token,
+                        tunnelId = familyId
+                    )
+                }
+            }
+
             ACTION_TOGGLE_REGISTRATION_LOCK -> {
                 val locked = intent.getBooleanExtra(EXTRA_REGISTRATION_LOCKED, false)
                 serviceScope.launch {
@@ -150,29 +188,12 @@ class HearthServerService : Service() {
                             db.memberDao().bumpTokenVersion(memberId)
                             db.memberDao().deleteById(memberId)
                             if (target.phone.isNotBlank()) {
-                                db.authorizedPhoneDao().deleteByPhone(target.phone)
+                                val cleanPhone = HearthProtocol.normalizePhone(target.phone)
+                                db.authorizedPhoneDao().deleteByPhone(cleanPhone)
+                                syncMemberWithManager("revoke", cleanPhone, "")
                             }
                             chatEngine.kickMember(memberId)
                         }
-                    }
-                }
-            }
-
-            ACTION_AUTHORIZE_PHONE -> {
-                val cleanPhone = HearthProtocol.normalizePhone(intent.getStringExtra(EXTRA_PHONE) ?: "")
-                val note = intent.getStringExtra(EXTRA_PHONE_NOTE)?.trim().orEmpty()
-                if (cleanPhone.length >= 5) {
-                    serviceScope.launch {
-                        val existing = db.memberDao().findByPhone(cleanPhone)
-                        db.authorizedPhoneDao().insert(
-                            AuthorizedPhoneEntity(
-                                phone = cleanPhone,
-                                note = note,
-                                createdAt = System.currentTimeMillis(),
-                                usedByMemberId = existing?.id,
-                                usedByDisplayName = existing?.displayName
-                            )
-                        )
                     }
                 }
             }
@@ -195,6 +216,33 @@ class HearthServerService : Service() {
                             db.memberDao().deleteById(boundMember.id)
                             chatEngine.kickMember(boundMember.id)
                         }
+                        syncMemberWithManager("revoke", cleanPhone, "")
+                    }
+                }
+            }
+
+            ACTION_RESYNC_PENDING_PHONES -> {
+                serviceScope.launch {
+                    val normalizedAdmin = HearthProtocol.normalizePhone(
+                        db.configDao().getValue(KtorChatEngine.KEY_AUTHORIZED_ADMIN).orEmpty()
+                    )
+                    val entries = db.authorizedPhoneDao().getAll()
+                    var anyError: String? = null
+                    entries.forEach { entry ->
+                        val normEntry = HearthProtocol.normalizePhone(entry.phone)
+                        if (normEntry != normalizedAdmin && !entry.syncedToManager && entry.passcode.isNotBlank()) {
+                            val res = syncMemberWithManager("upsert", normEntry, entry.passcode)
+                            if (res.isSuccess) {
+                                db.authorizedPhoneDao().markSynced(entry.phone, true)
+                            } else {
+                                anyError = res.exceptionOrNull()?.message
+                            }
+                        }
+                    }
+                    if (anyError != null) {
+                        _runtimeState.value = _runtimeState.value.copy(error = "部分成员同步管理端失败：$anyError")
+                    } else {
+                        _runtimeState.value = _runtimeState.value.copy(error = null)
                     }
                 }
             }
@@ -212,27 +260,6 @@ class HearthServerService : Service() {
                 }
             }
 
-            ACTION_APPLY_TOKEN_CONFIG -> {
-                val rawTokenOrBundle = intent.getStringExtra(EXTRA_TUNNEL_TOKEN) ?: ""
-                val domain = intent.getStringExtra(EXTRA_TUNNEL_DOMAIN) ?: ""
-                val familyId = intent.getStringExtra(EXTRA_FAMILY_ID) ?: ""
-                val adminAccount = intent.getStringExtra(EXTRA_ADMIN_ACCOUNT) ?: ""
-                if (!_runtimeState.value.running) {
-                    startForeground(NOTIFICATION_ID, buildNotification("正在启动家庭服务与专属隧道..."))
-                }
-                serviceScope.launch {
-                    val decoded = PairingBundleCodec.decode(rawTokenOrBundle)
-                    val payload = BackendProvisionPayload(
-                        familyId = familyId.ifBlank { decoded?.familyId.orEmpty() },
-                        authorizedAccount = adminAccount.ifBlank { decoded?.authorizedAccount.orEmpty() },
-                        tunnelDomain = domain.ifBlank { decoded?.tunnelDomain.orEmpty() },
-                        tunnelToken = decoded?.tunnelToken.orEmpty().ifBlank { rawTokenOrBundle.trim() },
-                        expiresAt = decoded?.expiresAt
-                    )
-                    applyPastedProvision(payload)
-                }
-            }
-
             ACTION_RESET_PAIRING -> {
                 serviceScope.launch {
                     provisionMutex.withLock {
@@ -241,9 +268,15 @@ class HearthServerService : Service() {
                         configDao.setValue(ServerConfigEntity(KtorChatEngine.KEY_PAIRED, "false"))
                         configDao.setValue(ServerConfigEntity(KtorChatEngine.KEY_FAMILY_ID, ""))
                         configDao.setValue(ServerConfigEntity(KtorChatEngine.KEY_AUTHORIZED_ADMIN, ""))
+                        configDao.setValue(ServerConfigEntity(KtorChatEngine.KEY_ADMIN_PASSCODE_HASH, ""))
+                        configDao.setValue(ServerConfigEntity(KtorChatEngine.KEY_ADMIN_PASSCODE_SALT, ""))
                         configDao.setValue(ServerConfigEntity(KtorChatEngine.KEY_REGISTRATION_LOCKED, "false"))
-                        configDao.setValue(ServerConfigEntity(KEY_TUNNEL_DOMAIN, ""))
-                        configDao.setValue(ServerConfigEntity(KEY_TUNNEL_TOKEN, ""))
+                        configDao.setValue(ServerConfigEntity(KtorChatEngine.KEY_TUNNEL_DOMAIN, ""))
+                        configDao.setValue(ServerConfigEntity(KtorChatEngine.KEY_TUNNEL_TOKEN, ""))
+                        configDao.setValue(ServerConfigEntity(KEY_CONSOLE_ADMIN_USER, ""))
+                        configDao.setValue(ServerConfigEntity(KEY_CONSOLE_ADMIN_DISPLAY_NAME, ""))
+                        configDao.setValue(ServerConfigEntity(KEY_CONSOLE_ADMIN_SALT, ""))
+                        configDao.setValue(ServerConfigEntity(KEY_CONSOLE_ADMIN_HASH, ""))
                         tunnelManager.stop()
                         _runtimeState.value = _runtimeState.value.copy(
                             paired = false,
@@ -255,36 +288,36 @@ class HearthServerService : Service() {
                             error = null
                         )
                         if (_runtimeState.value.running) {
-                            getSystemService(NotificationManager::class.java)?.notify(
-                                NOTIFICATION_ID,
-                                buildNotification("已解绑家庭 · 等待扫码配对")
-                            )
+                            stopServer()
+                            stopSelf()
                         }
                     }
                 }
             }
 
             ACTION_START_TUNNEL -> {
-                val token = intent.getStringExtra(EXTRA_TUNNEL_TOKEN) ?: ""
-                val domain = intent.getStringExtra(EXTRA_TUNNEL_DOMAIN) ?: ""
                 if (!_runtimeState.value.running) {
                     startForeground(NOTIFICATION_ID, buildNotification("正在启动家庭服务与专属隧道..."))
                 }
                 serviceScope.launch {
+                    val configDao = db.configDao()
+                    val domain = (intent.getStringExtra(EXTRA_TUNNEL_DOMAIN)?.takeIf { it.isNotBlank() }
+                        ?: configDao.getValue(KtorChatEngine.KEY_TUNNEL_DOMAIN).orEmpty()).trim()
+                    val token = (intent.getStringExtra(EXTRA_TUNNEL_TOKEN)?.takeIf { it.isNotBlank() }
+                        ?: configDao.getValue(KtorChatEngine.KEY_TUNNEL_TOKEN).orEmpty()).trim()
+                    if (token.isBlank()) {
+                        _runtimeState.value = _runtimeState.value.copy(error = "缺少隧道 Token，请重新通过管理端验证激活")
+                        return@launch
+                    }
                     if (!_runtimeState.value.running) {
                         startServerSuspend(_runtimeState.value.port, _runtimeState.value.familyName)
+                    } else {
+                        tunnelManager.start(
+                            tunnelToken = token,
+                            customDomain = domain,
+                            kind = TunnelKind.DEDICATED
+                        )
                     }
-                    db.configDao().setValue(ServerConfigEntity(KEY_TUNNEL_DOMAIN, domain.trim()))
-                    db.configDao().setValue(ServerConfigEntity(KEY_TUNNEL_TOKEN, token.trim()))
-                    _runtimeState.value = _runtimeState.value.copy(
-                        savedTunnelDomain = domain.trim(),
-                        savedTunnelToken = token.trim()
-                    )
-                    tunnelManager.start(
-                        tunnelToken = token,
-                        customDomain = domain,
-                        kind = TunnelKind.DEDICATED
-                    )
                 }
             }
 
@@ -306,6 +339,38 @@ class HearthServerService : Service() {
         return START_STICKY
     }
 
+    private suspend fun syncMemberWithManager(
+        action: String,
+        memberPhone: String,
+        memberPasscode: String
+    ): Result<Unit> {
+        val configDao = db.configDao()
+        val managerUrl = configDao.getValue(KtorChatEngine.KEY_MANAGER_URL)
+            ?.ifBlank { null }
+            ?: BuildConfig.MANAGEMENT_PORTAL_URL.ifBlank { HearthProtocol.DEFAULT_MANAGER_URL }
+        val tunnelToken = configDao.getValue(KtorChatEngine.KEY_TUNNEL_TOKEN).orEmpty()
+        val adminPhone = HearthProtocol.normalizePhone(
+            configDao.getValue(KtorChatEngine.KEY_AUTHORIZED_ADMIN).orEmpty()
+        )
+        val tunnelId = configDao.getValue(KtorChatEngine.KEY_FAMILY_ID).orEmpty()
+
+        if (adminPhone.isBlank() || tunnelId.isBlank() || tunnelToken.isBlank()) {
+            return Result.failure(IllegalStateException("服务端尚未完成管理端绑定，无法同步成员名单"))
+        }
+
+        return ManagerPortalClient.syncMember(
+            managerUrl = managerUrl,
+            tunnelToken = tunnelToken,
+            request = MemberSyncRequest(
+                adminPhone = adminPhone,
+                tunnelId = tunnelId,
+                action = action,
+                memberPhone = HearthProtocol.normalizePhone(memberPhone),
+                memberPasscode = memberPasscode
+            )
+        ).map { Unit }
+    }
+
     private fun startServer(port: Int, familyName: String) {
         serviceScope.launch {
             startServerSuspend(port, familyName)
@@ -319,10 +384,13 @@ class HearthServerService : Service() {
             configDao.setValue(ServerConfigEntity(KtorChatEngine.KEY_FAMILY_NAME, familyName))
             configDao.setValue(ServerConfigEntity(KEY_SAVED_PORT, port.toString()))
             chatEngine.start(port)
-            val savedDomain = configDao.getValue(KEY_TUNNEL_DOMAIN) ?: ""
-            val savedToken = configDao.getValue(KEY_TUNNEL_TOKEN) ?: ""
+            val savedDomain = configDao.getValue(KtorChatEngine.KEY_TUNNEL_DOMAIN) ?: ""
+            val savedToken = configDao.getValue(KtorChatEngine.KEY_TUNNEL_TOKEN) ?: ""
             val savedFamilyId = configDao.getValue(KtorChatEngine.KEY_FAMILY_ID) ?: ""
             val savedAdmin = configDao.getValue(KtorChatEngine.KEY_AUTHORIZED_ADMIN) ?: ""
+            val savedManagerUrl = configDao.getValue(KtorChatEngine.KEY_MANAGER_URL)
+                ?.ifBlank { null }
+                ?: BuildConfig.MANAGEMENT_PORTAL_URL.ifBlank { HearthProtocol.DEFAULT_MANAGER_URL }
             val isPaired = configDao.getValue(KtorChatEngine.KEY_PAIRED) == "true"
             val registrationLocked = configDao.getValue(KtorChatEngine.KEY_REGISTRATION_LOCKED) == "true"
 
@@ -335,13 +403,13 @@ class HearthServerService : Service() {
                 registrationLocked = registrationLocked,
                 boundFamilyId = savedFamilyId,
                 authorizedAdminAccount = savedAdmin,
+                managerUrl = savedManagerUrl,
                 savedTunnelDomain = savedDomain,
                 savedTunnelToken = savedToken,
                 onlineCount = chatEngine.onlineMemberIds.value.size,
                 error = null
             )
 
-            // If a dedicated family tunnel token was previously pasted & saved, auto-resume it.
             if (savedToken.isNotBlank() && !tunnelManager.state.value.running) {
                 tunnelManager.start(
                     tunnelToken = savedToken,
@@ -377,69 +445,134 @@ class HearthServerService : Service() {
             ServerConfigEntity(KtorChatEngine.KEY_SERVER_SECRET, AuthSecurity.generateServerSecret())
         )
         db.configDao().setValue(
+            ServerConfigEntity(KtorChatEngine.KEY_FAMILY_CIPHER_KEY, AuthSecurity.generateFamilyCipherKey())
+        )
+        db.configDao().setValue(
             ServerConfigEntity(KtorChatEngine.KEY_REGISTRATION_LOCKED, "false")
         )
         chatEngine.ensureDefaults()
     }
 
-    private suspend fun applyPastedProvision(payload: BackendProvisionPayload) {
+    private suspend fun activateBackendFromManager(
+        phone: String,
+        passcode: String,
+        displayName: String,
+        password: String,
+        managerUrl: String,
+        familyName: String,
+        tunnelDomain: String,
+        tunnelToken: String,
+        tunnelId: String
+    ) {
         provisionMutex.withLock {
-            val cleanToken = payload.tunnelToken.trim()
-            if (cleanToken.isBlank()) {
-                _runtimeState.value = _runtimeState.value.copy(error = "隧道 Token 不能为空")
+            val cleanToken = tunnelToken.trim()
+            val cleanPhone = HearthProtocol.normalizePhone(phone)
+            val cleanPasscode = HearthProtocol.normalizePasscode(passcode)
+            val cleanName = displayName.trim().ifBlank { "家庭管理员" }
+            val cleanDomain = HearthProtocol.resolveHttpsUrl(tunnelDomain)
+            val cleanManagerUrl = managerUrl.trim().removeSuffix("/")
+                .ifBlank { BuildConfig.MANAGEMENT_PORTAL_URL.ifBlank { HearthProtocol.DEFAULT_MANAGER_URL } }
+
+            if (cleanToken.isBlank() || cleanPhone.length < 5 || cleanPasscode.isBlank()) {
+                _runtimeState.value = _runtimeState.value.copy(error = "缺少管理端授权凭证，无法启动隧道")
                 return
             }
 
             val configDao = db.configDao()
-            val cleanDomain = payload.tunnelDomain.trim()
-            val cleanAdmin = payload.authorizedAccount.trim()
-            val cleanFamilyId = payload.familyId.trim().ifBlank {
+            val cleanFamilyId = tunnelId.trim().ifBlank {
                 if (cleanDomain.isNotBlank()) {
-                    "FAM-${cleanDomain.removePrefix("https://").removePrefix("http://").substringBefore('.').uppercase()}"
+                    "FAM-${cleanDomain.removePrefix("https://").substringBefore('.').uppercase()}"
                 } else {
                     ""
                 }
             }
 
             val previousFamilyId = configDao.getValue(KtorChatEngine.KEY_FAMILY_ID).orEmpty()
-            val previousAdmin = configDao.getValue(KtorChatEngine.KEY_AUTHORIZED_ADMIN).orEmpty()
+            val previousAdmin = HearthProtocol.normalizePhone(
+                configDao.getValue(KtorChatEngine.KEY_AUTHORIZED_ADMIN).orEmpty()
+            )
             val familyChanged = (previousFamilyId.isNotBlank() && cleanFamilyId.isNotBlank() &&
                 !previousFamilyId.equals(cleanFamilyId, ignoreCase = true)) ||
-                (previousAdmin.isNotBlank() && cleanAdmin.isNotBlank() &&
-                    HearthProtocol.normalizePhone(previousAdmin) != HearthProtocol.normalizePhone(cleanAdmin))
+                (previousAdmin.isNotBlank() && previousAdmin != cleanPhone)
             if (familyChanged) {
                 resetFamilyDataLocked()
             }
 
+            if (configDao.getValue(KtorChatEngine.KEY_FAMILY_CIPHER_KEY).isNullOrBlank()) {
+                configDao.setValue(
+                    ServerConfigEntity(
+                        KtorChatEngine.KEY_FAMILY_CIPHER_KEY,
+                        AuthSecurity.generateFamilyCipherKey()
+                    )
+                )
+            }
+
+            val passcodeSalt = AuthSecurity.generateSalt()
+            val passcodeHash = AuthSecurity.hashPin(cleanPasscode, passcodeSalt)
+
+            val resolvedFamilyName = familyName.trim().ifBlank { "温暖一家" }
+            configDao.setValue(ServerConfigEntity(KtorChatEngine.KEY_FAMILY_NAME, resolvedFamilyName))
             configDao.setValue(ServerConfigEntity(KtorChatEngine.KEY_PAIRED, "true"))
             configDao.setValue(ServerConfigEntity(KtorChatEngine.KEY_FAMILY_ID, cleanFamilyId))
-            configDao.setValue(ServerConfigEntity(KtorChatEngine.KEY_AUTHORIZED_ADMIN, cleanAdmin))
-            configDao.setValue(ServerConfigEntity(KEY_TUNNEL_DOMAIN, cleanDomain))
-            configDao.setValue(ServerConfigEntity(KEY_TUNNEL_TOKEN, cleanToken))
-            if (cleanAdmin.isNotBlank()) {
-                val adminKey = HearthProtocol.normalizePhone(cleanAdmin).ifBlank { cleanAdmin }
-                db.memberDao().setOnlyAdminByAccount(adminKey)
-                val existingAdmin = db.memberDao().findByPhone(adminKey)
-                if (HearthProtocol.normalizePhone(cleanAdmin).length >= 5) {
-                    db.authorizedPhoneDao().insert(
-                        AuthorizedPhoneEntity(
-                            phone = HearthProtocol.normalizePhone(cleanAdmin),
-                            note = "管理员（家庭创建者）",
-                            createdAt = System.currentTimeMillis(),
-                            usedByMemberId = existingAdmin?.id,
-                            usedByDisplayName = existingAdmin?.displayName
-                        )
-                    )
-                }
+            configDao.setValue(ServerConfigEntity(KtorChatEngine.KEY_AUTHORIZED_ADMIN, cleanPhone))
+            configDao.setValue(ServerConfigEntity(KtorChatEngine.KEY_ADMIN_PASSCODE_SALT, passcodeSalt))
+            configDao.setValue(ServerConfigEntity(KtorChatEngine.KEY_ADMIN_PASSCODE_HASH, passcodeHash))
+            configDao.setValue(ServerConfigEntity(KtorChatEngine.KEY_MANAGER_URL, cleanManagerUrl))
+            configDao.setValue(ServerConfigEntity(KtorChatEngine.KEY_TUNNEL_DOMAIN, cleanDomain))
+            configDao.setValue(ServerConfigEntity(KtorChatEngine.KEY_TUNNEL_TOKEN, cleanToken))
+
+            // Unified Admin Password for both Backend Console & Frontend Primary Admin login
+            val pwdSalt = AuthSecurity.generateSalt()
+            val pwdHash = AuthSecurity.hashPin(password, pwdSalt)
+            configDao.setValue(ServerConfigEntity(KEY_CONSOLE_ADMIN_USER, cleanPhone))
+            configDao.setValue(ServerConfigEntity(KEY_CONSOLE_ADMIN_DISPLAY_NAME, cleanName))
+            configDao.setValue(ServerConfigEntity(KEY_CONSOLE_ADMIN_SALT, pwdSalt))
+            configDao.setValue(ServerConfigEntity(KEY_CONSOLE_ADMIN_HASH, pwdHash))
+
+            val existingAdmin = db.memberDao().findByPhone(cleanPhone) ?: db.memberDao().findAdmin()
+            val adminMemberId = if (existingAdmin != null) {
+                db.memberDao().updatePinAndBumpVersion(existingAdmin.id, pwdHash, pwdSalt)
+                db.memberDao().setOnlyAdminByAccount(cleanPhone)
+                existingAdmin.id
+            } else {
+                val created = MemberEntity(
+                    id = UUID.randomUUID().toString(),
+                    displayName = cleanName,
+                    roleLabel = "管理员",
+                    pinHash = pwdHash,
+                    salt = pwdSalt,
+                    createdAt = System.currentTimeMillis(),
+                    isAdmin = true,
+                    tokenVersion = 1,
+                    phone = cleanPhone
+                )
+                db.memberDao().insert(created)
+                created.id
             }
+
+            db.authorizedPhoneDao().insert(
+                AuthorizedPhoneEntity(
+                    phone = cleanPhone,
+                    note = "家庭管理员（$cleanName）",
+                    passcode = "",
+                    passcodeHash = passcodeHash,
+                    passcodeSalt = passcodeSalt,
+                    syncedToManager = true,
+                    createdAt = System.currentTimeMillis(),
+                    usedByMemberId = adminMemberId,
+                    usedByDisplayName = cleanName
+                )
+            )
 
             val wasRunning = _runtimeState.value.running
             val effectiveLocked = if (familyChanged) false else _runtimeState.value.registrationLocked
             _runtimeState.value = _runtimeState.value.copy(
+                familyName = resolvedFamilyName,
                 paired = true,
                 registrationLocked = effectiveLocked,
                 boundFamilyId = cleanFamilyId,
-                authorizedAdminAccount = cleanAdmin,
+                authorizedAdminAccount = cleanPhone,
+                managerUrl = cleanManagerUrl,
                 savedTunnelDomain = cleanDomain,
                 savedTunnelToken = cleanToken,
                 error = null
@@ -452,16 +585,14 @@ class HearthServerService : Service() {
                     kind = TunnelKind.DEDICATED
                 )
             } else {
-                startServerSuspend(_runtimeState.value.port, _runtimeState.value.familyName)
+                startServerSuspend(_runtimeState.value.port, resolvedFamilyName)
             }
 
             val manager = getSystemService(NotificationManager::class.java)
-            val statusLabel = buildString {
-                if (cleanFamilyId.isNotBlank()) append("家庭 $cleanFamilyId ")
-                append("隧道已激活")
-                if (cleanAdmin.isNotBlank()) append(" · AI 管理员: $cleanAdmin")
-            }
-            manager.notify(NOTIFICATION_ID, buildNotification(statusLabel))
+            manager.notify(
+                NOTIFICATION_ID,
+                buildNotification("专属隧道已启动 · ${cleanDomain.ifBlank { cleanFamilyId }}")
+            )
         }
     }
 
@@ -537,29 +668,34 @@ class HearthServerService : Service() {
         private const val CHANNEL_ID = "hearth_server_channel"
         private const val NOTIFICATION_ID = 1001
         private const val KEY_SAVED_PORT = "saved_port"
-        private const val KEY_TUNNEL_DOMAIN = "tunnel_domain"
-        private const val KEY_TUNNEL_TOKEN = "tunnel_token"
+        const val KEY_CONSOLE_ADMIN_USER = "console_admin_username"
+        const val KEY_CONSOLE_ADMIN_DISPLAY_NAME = "console_admin_display_name"
+        const val KEY_CONSOLE_ADMIN_HASH = "console_admin_password_hash"
+        const val KEY_CONSOLE_ADMIN_SALT = "console_admin_password_salt"
 
         const val ACTION_START = "com.familychat.server.START"
         const val ACTION_STOP = "com.familychat.server.STOP"
+        const val ACTION_ACTIVATE_BACKEND = "com.familychat.server.ACTIVATE_BACKEND"
         const val ACTION_TOGGLE_REGISTRATION_LOCK = "com.familychat.server.TOGGLE_REGISTRATION_LOCK"
         const val ACTION_REMOVE_MEMBER = "com.familychat.server.REMOVE_MEMBER"
         const val ACTION_RESET_MEMBER_PIN = "com.familychat.server.RESET_MEMBER_PIN"
-        const val ACTION_APPLY_TOKEN_CONFIG = "com.familychat.server.APPLY_TOKEN_CONFIG"
         const val ACTION_RESET_PAIRING = "com.familychat.server.RESET_PAIRING"
         const val ACTION_START_TUNNEL = "com.familychat.server.START_TUNNEL"
         const val ACTION_STOP_TUNNEL = "com.familychat.server.STOP_TUNNEL"
-        const val ACTION_AUTHORIZE_PHONE = "com.familychat.server.AUTHORIZE_PHONE"
         const val ACTION_REVOKE_PHONE = "com.familychat.server.REVOKE_PHONE"
+        const val ACTION_RESYNC_PENDING_PHONES = "com.familychat.server.RESYNC_PENDING_PHONES"
+
         const val EXTRA_PORT = "extra_port"
         const val EXTRA_FAMILY_NAME = "extra_family_name"
         const val EXTRA_MEMBER_ID = "extra_member_id"
         const val EXTRA_NEW_PIN = "extra_new_pin"
         const val EXTRA_PHONE = "extra_phone"
-        const val EXTRA_PHONE_NOTE = "extra_phone_note"
+        const val EXTRA_PASSCODE = "extra_passcode"
+        const val EXTRA_DISPLAY_NAME = "extra_display_name"
+        const val EXTRA_PASSWORD = "extra_password"
+        const val EXTRA_MANAGER_URL = "extra_manager_url"
         const val EXTRA_REGISTRATION_LOCKED = "extra_registration_locked"
         const val EXTRA_FAMILY_ID = "extra_family_id"
-        const val EXTRA_ADMIN_ACCOUNT = "extra_admin_account"
         const val EXTRA_TUNNEL_TOKEN = "extra_tunnel_token"
         const val EXTRA_TUNNEL_DOMAIN = "extra_tunnel_domain"
 

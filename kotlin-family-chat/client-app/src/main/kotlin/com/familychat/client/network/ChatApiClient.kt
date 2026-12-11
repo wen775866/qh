@@ -1,22 +1,24 @@
 package com.familychat.client.network
 
 import com.familychat.shared.AdminAuthorizePhoneRequest
+import com.familychat.shared.AdminAuthorizePhoneResponse
 import com.familychat.shared.AdminOverviewDto
 import com.familychat.shared.AdminResetPinRequest
 import com.familychat.shared.AdminToggleLockRequest
 import com.familychat.shared.AuthResponse
 import com.familychat.shared.ChangePinRequest
+import com.familychat.shared.ClientManagerLoginRequest
+import com.familychat.shared.ClientManagerLoginResponse
 import com.familychat.shared.CreateRoomRequest
 import com.familychat.shared.ErrorResponse
+import com.familychat.shared.HearthProtocol
 import com.familychat.shared.LoginRequest
 import com.familychat.shared.MemberDto
 import com.familychat.shared.MessageDto
-import com.familychat.shared.RegisterRequest
+import com.familychat.shared.PasscodeAuthRequest
 import com.familychat.shared.RoomDto
 import com.familychat.shared.ServerInfoDto
 import com.familychat.shared.TunnelOpsHealthResponse
-import com.familychat.shared.TunnelOpsLoginRequest
-import com.familychat.shared.TunnelOpsLoginResponse
 import com.familychat.shared.WsClientFrame
 import com.familychat.shared.WsServerFrame
 import io.ktor.client.HttpClient
@@ -92,26 +94,32 @@ class ChatApiClient {
     }
 
     /**
-     * Stateless one-shot login against TunnelOps Management Portal (/api/external/login).
-     * Once authorized and target url + tunnel token are returned, the client disconnects
-     * from the Management Portal and talks exclusively to the family tunnel URL.
+     * Stateless one-shot login against Management Portal (/api/external/client/login).
+     * Verifies phone + 32-char passcode (either primary Admin or synced Family Member)
+     * and returns ONLY role + domain/url + tunnelId + familyName (NEVER tunnelToken).
      */
-    suspend fun authenticateWithManager(
+    suspend fun authenticateClientWithManager(
         managerUrl: String,
-        phone: String
-    ): Result<TunnelOpsLoginResponse> = runCatching {
-        val resp = client.post("${normalizeUrl(managerUrl)}/api/external/login") {
+        phone: String,
+        passcode: String
+    ): Result<ClientManagerLoginResponse> = runCatching {
+        val resp = client.post("${normalizeUrl(managerUrl)}/api/external/client/login") {
             contentType(ContentType.Application.Json)
-            setBody(TunnelOpsLoginRequest(phone = phone.trim()))
+            setBody(
+                ClientManagerLoginRequest(
+                    phone = HearthProtocol.normalizePhone(phone),
+                    passcode = HearthProtocol.normalizePasscode(passcode)
+                )
+            )
         }
         if (!resp.status.isSuccess()) {
-            val errMsg = runCatching { resp.body<TunnelOpsLoginResponse>().error }.getOrNull()
+            val errMsg = runCatching { resp.body<ClientManagerLoginResponse>().error }.getOrNull()
                 ?.takeIf { it.isNotBlank() }
                 ?: runCatching { resp.body<ErrorResponse>().error }.getOrNull()
                 ?: "管理端拒绝认证 (${resp.status.value})"
             throw IllegalStateException(errMsg)
         }
-        resp.body<TunnelOpsLoginResponse>()
+        resp.body<ClientManagerLoginResponse>()
     }
 
     suspend fun fetchServerInfo(baseUrl: String): Result<ServerInfoDto> = runCatching {
@@ -119,8 +127,8 @@ class ChatApiClient {
         ensureSuccess(resp).body()
     }
 
-    suspend fun register(baseUrl: String, request: RegisterRequest): Result<AuthResponse> = runCatching {
-        val resp = client.post("${normalizeUrl(baseUrl)}/api/v1/auth/register") {
+    suspend fun passcodeLogin(baseUrl: String, request: PasscodeAuthRequest): Result<AuthResponse> = runCatching {
+        val resp = client.post("${normalizeUrl(baseUrl)}/api/v1/auth/passcode-login") {
             contentType(ContentType.Application.Json)
             setBody(request)
         }
@@ -201,11 +209,23 @@ class ChatApiClient {
         token: String,
         phone: String,
         note: String = ""
-    ): Result<AdminOverviewDto> = runCatching {
+    ): Result<AdminAuthorizePhoneResponse> = runCatching {
         val resp = client.post("${normalizeUrl(baseUrl)}/api/v1/admin/authorized-phones") {
             header(HttpHeaders.Authorization, "Bearer $token")
             contentType(ContentType.Application.Json)
             setBody(AdminAuthorizePhoneRequest(phone = phone, note = note))
+        }
+        ensureSuccess(resp).body()
+    }
+
+    suspend fun resyncAuthorizedPhone(
+        baseUrl: String,
+        token: String,
+        phone: String
+    ): Result<AdminAuthorizePhoneResponse> = runCatching {
+        val encodedPhone = URLEncoder.encode(phone, StandardCharsets.UTF_8.name())
+        val resp = client.post("${normalizeUrl(baseUrl)}/api/v1/admin/authorized-phones/$encodedPhone/resync") {
+            header(HttpHeaders.Authorization, "Bearer $token")
         }
         ensureSuccess(resp).body()
     }
@@ -324,7 +344,7 @@ class ChatApiClient {
     private fun normalizeUrl(url: String): String {
         val trimmed = url.trim().removeSuffix("/")
         if (trimmed.startsWith("http://", ignoreCase = true)) {
-            throw IllegalStateException("已取消局域网明文 HTTP 连接，请使用 HTTPS 专属家庭域名")
+            throw IllegalStateException("已禁用明文 HTTP 连接，请使用 HTTPS 专属域名")
         }
         return if (trimmed.startsWith("https://", ignoreCase = true)) {
             trimmed

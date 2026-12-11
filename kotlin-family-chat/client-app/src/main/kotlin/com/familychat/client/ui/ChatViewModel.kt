@@ -10,16 +10,14 @@ import com.familychat.client.data.SessionStore
 import com.familychat.client.network.ChatApiClient
 import com.familychat.client.network.UnauthorizedSessionException
 import com.familychat.shared.AdminOverviewDto
-import com.familychat.shared.BackendProvisionPayload
+import com.familychat.shared.AuthorizedPhoneDto
 import com.familychat.shared.ChangePinRequest
 import com.familychat.shared.CryptoBox
-import com.familychat.shared.FamilyInviteCodec
 import com.familychat.shared.HearthProtocol
 import com.familychat.shared.LoginRequest
 import com.familychat.shared.MemberDto
 import com.familychat.shared.MessageDto
-import com.familychat.shared.PairingBundleCodec
-import com.familychat.shared.RegisterRequest
+import com.familychat.shared.PasscodeAuthRequest
 import com.familychat.shared.RoomDto
 import com.familychat.shared.ServerInfoDto
 import com.familychat.shared.WsClientFrame
@@ -39,8 +37,6 @@ import javax.crypto.SecretKey
 
 enum class ClientRoute {
     CONNECT,
-    PAIR_HANDOFF,
-    AUTH,
     ROOMS,
     ADMIN_CONSOLE,
     CHAT
@@ -63,14 +59,10 @@ data class ChatUiState(
     val serverUrl: String = "",
     val expectedFamilyId: String = "",
     val authorizedAccount: String = "",
-    val receivedTunnelToken: String = "",
-    val pairingBundle: String = "",
-    val cliCommand: String = "",
-    val expiresAt: Long? = null,
-    val pairedViaManager: Boolean = false,
     val familyPassphrase: String = "",
     val serverInfo: ServerInfoDto? = null,
     val adminOverview: AdminOverviewDto? = null,
+    val latestAuthorizedPhone: AuthorizedPhoneDto? = null,
     val currentUser: MemberDto? = null,
     val token: String = "",
     val rooms: List<RoomDto> = emptyList(),
@@ -116,95 +108,72 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    private fun buildPairingBundle(
-        familyId: String,
-        account: String,
-        targetDomain: String,
-        tunnelToken: String,
-        expiresAt: Long? = null
-    ): String {
-        if (tunnelToken.isBlank()) return ""
-        return PairingBundleCodec.encode(
-            BackendProvisionPayload(
-                familyId = familyId,
-                authorizedAccount = account,
-                tunnelDomain = targetDomain,
-                tunnelToken = tunnelToken,
-                expiresAt = expiresAt
-            )
-        )
+    private suspend fun applyCipherKey(cipherKey: String, familyId: String) {
+        if (cipherKey.isBlank()) {
+            derivedKey = null
+            legacyDerivedKey = null
+            return
+        }
+        val (primaryKey, fallbackKey) = withContext(Dispatchers.Default) {
+            CryptoBox.deriveKey(cipherKey, familyId) to
+                if (familyId.isNotBlank()) CryptoBox.deriveLegacyKey(cipherKey) else null
+        }
+        derivedKey = primaryKey
+        legacyDerivedKey = fallbackKey
     }
 
     private fun restoreSession() {
         viewModelScope.launch {
             val saved: SavedSession = sessionStore.sessionFlow.first()
-            val bundle = buildPairingBundle(
-                familyId = saved.expectedFamilyId,
-                account = saved.authorizedAccount,
-                targetDomain = saved.serverUrl,
-                tunnelToken = saved.pendingTunnelToken
-            )
             _uiState.update {
                 it.copy(
                     managerUrl = saved.managerUrl,
                     expectedFamilyId = saved.expectedFamilyId,
                     authorizedAccount = saved.authorizedAccount,
-                    receivedTunnelToken = saved.pendingTunnelToken,
-                    pairingBundle = bundle,
                     activeAccountKey = saved.activeAccountKey,
                     savedAccounts = saved.accounts
                 )
             }
-            if (saved.serverUrl.isNotBlank() && saved.familyPassphrase.isNotBlank()) {
-                val (primaryKey, fallbackKey) = withContext(Dispatchers.Default) {
-                    CryptoBox.deriveKey(saved.familyPassphrase, saved.expectedFamilyId) to
-                        if (saved.expectedFamilyId.isNotBlank()) CryptoBox.deriveLegacyKey(saved.familyPassphrase) else null
-                }
-                derivedKey = primaryKey
-                legacyDerivedKey = fallbackKey
+            if (saved.serverUrl.isNotBlank() && saved.token.isNotBlank()) {
+                val initialCipherKey = saved.familyPassphrase
+                applyCipherKey(initialCipherKey, saved.expectedFamilyId)
                 _uiState.update {
                     it.copy(
                         serverUrl = saved.serverUrl,
-                        familyPassphrase = saved.familyPassphrase,
+                        familyPassphrase = initialCipherKey,
                         token = saved.token
                     )
                 }
-                if (saved.token.isNotBlank()) {
-                    val info = apiClient.fetchServerInfo(saved.serverUrl).getOrNull()
-                    val familyMatched = saved.expectedFamilyId.isBlank() ||
-                        (info?.familyId?.equals(saved.expectedFamilyId, ignoreCase = true) == true)
-                    if (info != null && familyMatched) {
-                        val adminAccount = info.authorizedAdminAccount.ifBlank { saved.authorizedAccount }
-                        val normalizedAdmin = HearthProtocol.normalizePhone(adminAccount)
-                        val normalizedMemberPhone = HearthProtocol.normalizePhone(saved.phone)
-                        val resolvedIsAdmin = saved.isAdmin || (normalizedAdmin.isNotBlank() &&
-                            normalizedMemberPhone.isNotBlank() &&
-                            normalizedMemberPhone == normalizedAdmin)
-                        sessionStore.updateAccountMetadata(
-                            accountKey = saved.activeAccountKey,
-                            familyName = info.familyName,
-                            isAdmin = resolvedIsAdmin
+                val info = apiClient.fetchServerInfo(saved.serverUrl).getOrNull()
+                val familyMatched = saved.expectedFamilyId.isBlank() ||
+                    (info?.familyId?.equals(saved.expectedFamilyId, ignoreCase = true) == true)
+                if (info != null && familyMatched) {
+                    val adminAccount = info.authorizedAdminAccount.ifBlank { saved.authorizedAccount }
+                    val normalizedAdmin = HearthProtocol.normalizePhone(adminAccount)
+                    val normalizedMemberPhone = HearthProtocol.normalizePhone(saved.phone)
+                    val resolvedIsAdmin = saved.isAdmin || (normalizedAdmin.isNotBlank() &&
+                        normalizedMemberPhone.isNotBlank() &&
+                        normalizedMemberPhone == normalizedAdmin)
+                    sessionStore.updateAccountMetadata(
+                        accountKey = saved.activeAccountKey,
+                        familyName = info.familyName,
+                        isAdmin = resolvedIsAdmin
+                    )
+                    _uiState.update {
+                        it.copy(
+                            serverInfo = info,
+                            currentUser = MemberDto(
+                                id = saved.userId,
+                                displayName = saved.displayName,
+                                roleLabel = saved.roleLabel,
+                                phone = saved.phone,
+                                online = true,
+                                isAdmin = resolvedIsAdmin
+                            ),
+                            route = ClientRoute.ROOMS
                         )
-                        _uiState.update {
-                            it.copy(
-                                serverInfo = info,
-                                currentUser = MemberDto(
-                                    id = saved.userId,
-                                    displayName = saved.displayName,
-                                    roleLabel = saved.roleLabel,
-                                    phone = saved.phone,
-                                    online = true,
-                                    isAdmin = resolvedIsAdmin
-                                ),
-                                route = ClientRoute.ROOMS
-                            )
-                        }
-                        loadWorkspaceAndConnect()
-                    } else if (saved.pendingTunnelToken.isNotBlank()) {
-                        _uiState.update { it.copy(route = ClientRoute.PAIR_HANDOFF) }
                     }
-                } else if (saved.pendingTunnelToken.isNotBlank()) {
-                    _uiState.update { it.copy(route = ClientRoute.PAIR_HANDOFF) }
+                    loadWorkspaceAndConnect()
                 }
             }
         }
@@ -231,468 +200,274 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     /**
-     * Step 1-3 of TunnelOps Management Portal handoff:
-     * 1. POST {managerUrl}/api/external/login with { "phone": "..." }.
-     * 2. TunnelOps rejects unauthorized/disabled/expired phones (HTTP 400/401/403/429).
-     * 3. Receives { ok, phone, domain, url, tunnelId, token, expiresAt, commands }, saves url locally,
-     *    disconnects immediately from TunnelOps, and lets the user copy token/bundle to Backend APK.
+     * Unified 1-step login/join flow:
+     * 1. Call Management Portal POST /api/external/client/login with (phone, 32-char passcode).
+     *    Management Portal checks either primary admin OR synced family member and returns ONLY
+     *    { ok, role, phone, domain, url, tunnelId, familyName } (never tunnelToken).
+     * 2. Immediately switch to the returned family HTTPS domain and disconnect from Management Portal.
+     * 3. Call Backend POST /api/v1/auth/passcode-login with (phone, passcode, displayName, password, expectedFamilyId).
+     * 4. Backend verifies admin vs per-member passcode isolation and returns AuthResponse (including familyCipherKey).
+     * 5. Derive AES-256-GCM key automatically from familyCipherKey and enter ROOMS.
      */
-    fun connectViaManager(
+    fun connectAndAuthWithPasscode(
         managerUrl: String,
         phone: String,
-        passphrase: String
+        passcode: String,
+        displayName: String,
+        password: String
     ) {
-        if (managerUrl.isBlank() || phone.trim().length < 5 || passphrase.length < 4) {
-            _uiState.update { it.copy(error = "请填写管理端地址、有效授权手机号和至少4位的家庭加密口令") }
+        val cleanManagerUrl = managerUrl.trim().ifBlank { HearthProtocol.DEFAULT_MANAGER_URL }
+        val cleanPhone = HearthProtocol.normalizePhone(phone)
+        val cleanPasscode = HearthProtocol.normalizePasscode(passcode)
+        val trimmedName = displayName.trim()
+
+        if (cleanPhone.length < 5) {
+            _uiState.update { it.copy(error = "请输入有效的授权手机号（至少 5 位）") }
             return
         }
+        if (cleanPasscode.length < 8) {
+            _uiState.update { it.copy(error = "请输入管理端或管理员提供的 32 位口令码") }
+            return
+        }
+        if (password.length < 4) {
+            _uiState.update { it.copy(error = "请输入至少 4 位的登录密码") }
+            return
+        }
+
         viewModelScope.launch {
             _uiState.update { it.copy(loading = true, error = null) }
-            val mgrResult = apiClient.authenticateWithManager(
-                managerUrl = managerUrl,
-                phone = phone
-            )
-            mgrResult.onFailure { err ->
+
+            val mgrResp = apiClient.authenticateClientWithManager(
+                managerUrl = cleanManagerUrl,
+                phone = cleanPhone,
+                passcode = cleanPasscode
+            ).getOrElse { err ->
                 _uiState.update {
-                    it.copy(loading = false, error = err.message ?: "无法连接管理端验证手机号")
+                    it.copy(loading = false, error = err.message ?: "管理端验证手机号与口令码失败")
                 }
                 return@launch
             }
 
-            val authResp = mgrResult.getOrNull()!!
-            val targetUrl = authResp.url.trim().ifBlank {
-                val d = authResp.domain.trim()
-                if (d.isNotBlank()) "https://${d.removePrefix("https://").removePrefix("http://")}" else ""
-            }
-            val tunnelToken = authResp.token.trim()
-            if (!authResp.ok || targetUrl.isBlank() || tunnelToken.isBlank()) {
+            val targetUrl = HearthProtocol.resolveHttpsUrl(mgrResp.url, mgrResp.domain)
+            if (!mgrResp.ok || targetUrl.isBlank()) {
                 _uiState.update {
                     it.copy(
                         loading = false,
-                        error = authResp.error.ifBlank { "未获 Bot 管理员授权或管理端未返回隧道 Token" }
+                        error = mgrResp.error.ifBlank { "管理端未返回有效的家庭专属 HTTPS 域名" }
                     )
                 }
                 return@launch
             }
 
-            val resolvedPhone = authResp.phone.trim().ifBlank { phone.trim() }
-            val familyId = authResp.tunnelId.trim().ifBlank {
-                "FAM-${targetUrl.removePrefix("https://").removePrefix("http://").substringBefore('.').uppercase()}"
+            val resolvedPhone = HearthProtocol.normalizePhone(mgrResp.phone.ifBlank { cleanPhone })
+            val familyId = mgrResp.tunnelId.trim()
+
+            val infoResult = apiClient.fetchServerInfo(targetUrl)
+            val info = infoResult.getOrElse { err ->
+                _uiState.update {
+                    it.copy(
+                        loading = false,
+                        error = "已获专属域名 $targetUrl，但暂未连接上家庭后端（请确认后端手机已登录启动隧道）：${err.message ?: "连接失败"}"
+                    )
+                }
+                return@launch
             }
-            val bundle = buildPairingBundle(
-                familyId = familyId,
-                account = resolvedPhone,
-                targetDomain = targetUrl,
-                tunnelToken = tunnelToken,
-                expiresAt = authResp.expiresAt
-            )
-            val cliCmd = authResp.commands?.cli?.trim().orEmpty()
-                .ifBlank { "cloudflared tunnel --no-autoupdate run --token $tunnelToken" }
+
+            if (familyId.isNotBlank() &&
+                info.familyId.isNotBlank() &&
+                !info.familyId.equals(familyId, ignoreCase = true)
+            ) {
+                _uiState.update {
+                    it.copy(
+                        loading = false,
+                        error = "域名服务端归属家庭 ${info.familyId}，与管理端下发的 $familyId 不符，已阻止串连"
+                    )
+                }
+                return@launch
+            }
+
+            val resolvedFamilyId = info.familyId.ifBlank { familyId }
+            val authResp = apiClient.passcodeLogin(
+                baseUrl = targetUrl,
+                request = PasscodeAuthRequest(
+                    phone = resolvedPhone,
+                    passcode = cleanPasscode,
+                    displayName = trimmedName,
+                    password = password,
+                    expectedFamilyId = resolvedFamilyId
+                )
+            ).getOrElse { err ->
+                _uiState.update {
+                    it.copy(loading = false, error = err.message ?: "家庭后端口令校验或登录失败")
+                }
+                return@launch
+            }
 
             wsJob?.cancel()
+            workspaceJob?.cancel()
             apiClient.disconnectWebSocket()
 
-            val (primaryKey, fallbackKey) = withContext(Dispatchers.Default) {
-                CryptoBox.deriveKey(passphrase, familyId) to CryptoBox.deriveLegacyKey(passphrase)
-            }
-            derivedKey = primaryKey
-            legacyDerivedKey = fallbackKey
+            val finalFamilyId = authResp.familyId.ifBlank { resolvedFamilyId }
+            val cipherKey = authResp.familyCipherKey.trim().ifBlank { finalFamilyId }
+            val familyName = info.familyName.ifBlank { mgrResp.familyName.ifBlank { finalFamilyId } }
+
+            applyCipherKey(cipherKey, finalFamilyId)
 
             sessionStore.saveConnection(
                 serverUrl = targetUrl,
-                passphrase = passphrase,
-                expectedFamilyId = familyId,
-                familyName = familyId,
-                managerUrl = managerUrl.trim(),
-                authorizedAccount = resolvedPhone,
-                pendingTunnelToken = tunnelToken
+                passphrase = cipherKey,
+                expectedFamilyId = finalFamilyId,
+                familyName = familyName,
+                managerUrl = cleanManagerUrl,
+                authorizedAccount = info.authorizedAdminAccount.ifBlank {
+                    if (authResp.user.isAdmin) resolvedPhone else ""
+                }
             )
+            sessionStore.saveAuth(
+                token = authResp.token,
+                userId = authResp.user.id,
+                displayName = authResp.user.displayName,
+                roleLabel = authResp.user.roleLabel,
+                phone = authResp.user.phone,
+                isAdmin = authResp.user.isAdmin,
+                familyName = familyName,
+                familyCipherKey = cipherKey
+            )
+
             _uiState.update {
                 it.copy(
                     loading = false,
                     addingAccount = false,
-                    managerUrl = managerUrl.trim(),
+                    managerUrl = cleanManagerUrl,
                     serverUrl = targetUrl,
-                    expectedFamilyId = familyId,
-                    authorizedAccount = resolvedPhone,
-                    receivedTunnelToken = tunnelToken,
-                    pairingBundle = bundle,
-                    cliCommand = cliCmd,
-                    expiresAt = authResp.expiresAt,
-                    pairedViaManager = true,
-                    familyPassphrase = passphrase,
-                    serverInfo = null,
+                    expectedFamilyId = finalFamilyId,
+                    authorizedAccount = info.authorizedAdminAccount,
+                    familyPassphrase = cipherKey,
+                    serverInfo = info,
                     adminOverview = null,
-                    currentUser = null,
-                    token = "",
+                    latestAuthorizedPhone = null,
+                    currentUser = authResp.user,
+                    token = authResp.token,
                     rooms = emptyList(),
                     members = emptyList(),
                     activeRoom = null,
                     messages = emptyList(),
                     wsConnected = false,
-                    route = ClientRoute.PAIR_HANDOFF,
-                    notice = "管理端验证通过并已断开！专属域名：$targetUrl"
+                    route = ClientRoute.ROOMS,
+                    notice = if (authResp.user.isAdmin) {
+                        "已以管理员身份接入 $familyName（$targetUrl）"
+                    } else {
+                        "已安全接入 $familyName（$targetUrl）"
+                    }
                 )
             }
+            loadWorkspaceAndConnect()
         }
     }
 
     /**
-     * Step 4: Once the user has pasted the token/bundle into the Backend APK and started the tunnel,
-     * connect directly to targetDomain, verify familyId matches, and proceed to AuthScreen.
+     * Quick password re-login for a saved family account whose JWT token expired or logged out,
+     * without requiring the user to paste the 32-char passcode again.
      */
-    fun proceedFromHandoff() {
-        val state = _uiState.value
-        if (state.serverUrl.isBlank()) return
+    fun reloginSavedAccount(account: SavedFamilyAccount, password: String) {
+        if (account.serverUrl.isBlank()) {
+            _uiState.update { it.copy(error = "该账号缺少家庭域名，请使用手机号与口令码重新接入") }
+            return
+        }
+        val accountIdentity = account.phone.ifBlank { account.displayName }
+        if (accountIdentity.isBlank() || password.length < 4) {
+            _uiState.update { it.copy(error = "请输入至少 4 位的登录密码") }
+            return
+        }
         viewModelScope.launch {
             _uiState.update { it.copy(loading = true, error = null) }
-            val infoResult = apiClient.fetchServerInfo(state.serverUrl)
-            infoResult.onSuccess { info ->
-                if (state.expectedFamilyId.isNotBlank()) {
-                    if (info.familyId.isBlank()) {
-                        _uiState.update {
-                            it.copy(
-                                loading = false,
-                                error = "后端尚未粘贴配置包并绑定家庭 ${state.expectedFamilyId}，请先在后端「隧道与配对」粘贴激活"
-                            )
-                        }
-                        return@onSuccess
-                    }
-                    if (!info.familyId.equals(state.expectedFamilyId, ignoreCase = true)) {
-                        _uiState.update {
-                            it.copy(
-                                loading = false,
-                                error = "目标域名服务端属于家庭 ${info.familyId}，与当前家庭 ${state.expectedFamilyId} 不符，已阻止误连"
-                            )
-                        }
-                        return@onSuccess
-                    }
-                }
-                sessionStore.updateAccountMetadata(
-                    accountKey = _uiState.value.activeAccountKey,
-                    familyName = info.familyName
-                )
+            val switched = sessionStore.switchToAccount(account.accountKey) ?: account
+            val info = apiClient.fetchServerInfo(switched.serverUrl).getOrElse { err ->
                 _uiState.update {
                     it.copy(
                         loading = false,
-                        serverInfo = info,
-                        route = ClientRoute.AUTH
+                        error = "无法连接 ${switched.serverUrl}：${err.message ?: "请检查后端隧道是否在线"}"
                     )
                 }
-            }.onFailure { err ->
-                _uiState.update {
-                    it.copy(
-                        loading = false,
-                        error = "尚未连接上 ${state.serverUrl}，请确认后端已粘贴 Token 并开启隧道 (${err.message ?: "连接超时"})"
-                    )
-                }
+                return@launch
             }
-        }
-    }
 
-    fun connectViaInviteQr(rawQr: String, passphrase: String) {
-        val trimmedPassphrase = passphrase.trim()
-        if (trimmedPassphrase.isNotEmpty() && trimmedPassphrase.length < 4) {
-            _uiState.update { it.copy(error = "加密口令如填写则至少需 4 位，或留空在下一页输入") }
-            return
-        }
-        val parsed = FamilyInviteCodec.decode(rawQr)
-        if (parsed == null || parsed.serverUrl.isBlank()) {
-            _uiState.update { it.copy(error = "未能从二维码识别有效的家庭专属 HTTPS 域名") }
-            return
-        }
-        val normalizedUrl = parsed.serverUrl.trim().removeSuffix("/")
-        if (!normalizedUrl.startsWith("https://", ignoreCase = true)) {
-            _uiState.update { it.copy(error = "已取消局域网明文连接，仅支持 HTTPS 专属家庭域名") }
-            return
-        }
-        viewModelScope.launch {
-            _uiState.update { it.copy(loading = true, error = null) }
-            val infoResult = apiClient.fetchServerInfo(normalizedUrl)
-            infoResult.onSuccess { info ->
-                if (parsed.familyId.isNotBlank() &&
-                    info.familyId.isNotBlank() &&
-                    !parsed.familyId.equals(info.familyId, ignoreCase = true)
-                ) {
-                    _uiState.update {
-                        it.copy(
-                            loading = false,
-                            error = "邀请二维码家庭编号 (${parsed.familyId}) 与目标服务端 (${info.familyId}) 不匹配，已阻止误连"
-                        )
-                    }
-                    return@onSuccess
-                }
-                wsJob?.cancel()
-                apiClient.disconnectWebSocket()
-                val (primaryKey, fallbackKey) = withContext(Dispatchers.Default) {
-                    if (trimmedPassphrase.length >= 4) {
-                        CryptoBox.deriveKey(trimmedPassphrase, info.familyId) to
-                            if (info.familyId.isNotBlank()) CryptoBox.deriveLegacyKey(trimmedPassphrase) else null
-                    } else {
-                        null to null
-                    }
-                }
-                derivedKey = primaryKey
-                legacyDerivedKey = fallbackKey
-                sessionStore.saveConnection(
-                    serverUrl = normalizedUrl,
-                    passphrase = trimmedPassphrase,
-                    expectedFamilyId = info.familyId,
-                    familyName = info.familyName.ifBlank { parsed.familyName }
+            val auth = apiClient.login(
+                baseUrl = switched.serverUrl,
+                request = LoginRequest(
+                    displayName = accountIdentity,
+                    account = accountIdentity,
+                    pin = password,
+                    expectedFamilyId = switched.expectedFamilyId
                 )
-                _uiState.update {
-                    it.copy(
-                        loading = false,
-                        addingAccount = false,
-                        serverUrl = normalizedUrl,
-                        expectedFamilyId = info.familyId,
-                        authorizedAccount = "",
-                        receivedTunnelToken = "",
-                        pairingBundle = "",
-                        familyPassphrase = trimmedPassphrase,
-                        serverInfo = info,
-                        adminOverview = null,
-                        currentUser = null,
-                        token = "",
-                        rooms = emptyList(),
-                        members = emptyList(),
-                        activeRoom = null,
-                        messages = emptyList(),
-                        wsConnected = false,
-                        route = ClientRoute.AUTH,
-                        notice = if (trimmedPassphrase.length >= 4) {
-                            "已切换专属家庭域名：$normalizedUrl，请输入授权手机号并设置昵称密码加入"
-                        } else {
-                            "已识别家庭域名：$normalizedUrl，请输入授权手机号、昵称密码与家庭共享加密口令"
-                        }
-                    )
-                }
-            }.onFailure { err ->
-                _uiState.update {
-                    it.copy(loading = false, error = err.message ?: "无法连接管理员家庭域名")
-                }
+            ).getOrElse { err ->
+                _uiState.update { it.copy(loading = false, error = err.message ?: "密码错误或登录失败") }
+                return@launch
             }
-        }
-    }
 
-    fun connectToServer(serverUrl: String, passphrase: String) {
-        val trimmed = serverUrl.trim()
-        val trimmedPassphrase = passphrase.trim()
-        if (trimmed.isBlank()) {
-            _uiState.update { it.copy(error = "请输入家庭专属 HTTPS 域名或 JOIN1: 入家码") }
-            return
-        }
-        if (trimmedPassphrase.isNotEmpty() && trimmedPassphrase.length < 4) {
-            _uiState.update { it.copy(error = "加密口令如填写则至少需 4 位，或留空在下一页输入") }
-            return
-        }
-        val decodedInvite = FamilyInviteCodec.decode(trimmed)
-        if (decodedInvite != null && trimmed.startsWith(HearthProtocol.JOIN_BUNDLE_PREFIX, ignoreCase = true)) {
-            connectViaInviteQr(trimmed, trimmedPassphrase)
-            return
-        }
-        if (trimmed.startsWith("http://", ignoreCase = true)) {
-            _uiState.update { it.copy(error = "已取消局域网明文 HTTP 连接，请使用 HTTPS 专属家庭域名") }
-            return
-        }
-        val httpsUrl = if (trimmed.startsWith("https://", ignoreCase = true)) trimmed else "https://$trimmed"
-        viewModelScope.launch {
-            _uiState.update { it.copy(loading = true, error = null) }
-            val infoResult = apiClient.fetchServerInfo(httpsUrl)
-            infoResult.onSuccess { info ->
-                wsJob?.cancel()
-                apiClient.disconnectWebSocket()
-                val (primaryKey, fallbackKey) = withContext(Dispatchers.Default) {
-                    if (trimmedPassphrase.length >= 4) {
-                        CryptoBox.deriveKey(trimmedPassphrase, info.familyId) to
-                            if (info.familyId.isNotBlank()) CryptoBox.deriveLegacyKey(trimmedPassphrase) else null
-                    } else {
-                        null to null
-                    }
-                }
-                derivedKey = primaryKey
-                legacyDerivedKey = fallbackKey
-                sessionStore.saveConnection(
-                    serverUrl = httpsUrl,
-                    passphrase = trimmedPassphrase,
-                    expectedFamilyId = info.familyId,
-                    familyName = info.familyName
-                )
-                _uiState.update {
-                    it.copy(
-                        loading = false,
-                        addingAccount = false,
-                        serverUrl = httpsUrl,
-                        expectedFamilyId = info.familyId,
-                        authorizedAccount = "",
-                        receivedTunnelToken = "",
-                        pairingBundle = "",
-                        familyPassphrase = trimmedPassphrase,
-                        serverInfo = info,
-                        adminOverview = null,
-                        currentUser = null,
-                        token = "",
-                        rooms = emptyList(),
-                        members = emptyList(),
-                        activeRoom = null,
-                        messages = emptyList(),
-                        wsConnected = false,
-                        route = ClientRoute.AUTH
-                    )
-                }
-            }.onFailure { err ->
-                _uiState.update {
-                    it.copy(loading = false, error = err.message ?: "无法连接家庭服务端")
-                }
-            }
-        }
-    }
+            wsJob?.cancel()
+            workspaceJob?.cancel()
+            apiClient.disconnectWebSocket()
 
-    fun register(
-        phone: String,
-        displayName: String,
-        roleLabel: String,
-        pin: String,
-        passphraseInput: String = ""
-    ) {
-        val state = _uiState.value
-        val resolvedPassphrase = passphraseInput.trim().ifBlank { state.familyPassphrase }
-        if (resolvedPassphrase.length < 4) {
-            _uiState.update { it.copy(error = "请输入至少 4 位的家庭共享加密口令（需与管理员一致）") }
-            return
-        }
-        val cleanPhone = HearthProtocol.normalizePhone(phone)
-        val familyId = state.expectedFamilyId.ifBlank { state.serverInfo?.familyId.orEmpty() }
-        viewModelScope.launch {
-            _uiState.update { it.copy(loading = true, error = null) }
-            val result = apiClient.register(
-                state.serverUrl,
-                RegisterRequest(
-                    displayName = displayName.trim(),
-                    pin = pin,
-                    phone = cleanPhone,
-                    roleLabel = roleLabel.trim(),
-                    expectedFamilyId = familyId
-                )
+            val finalFamilyId = auth.familyId.ifBlank { info.familyId.ifBlank { switched.expectedFamilyId } }
+            val cipherKey = auth.familyCipherKey.trim().ifBlank { switched.familyPassphrase.ifBlank { finalFamilyId } }
+            val familyName = info.familyName.ifBlank { switched.familyName.ifBlank { finalFamilyId } }
+
+            applyCipherKey(cipherKey, finalFamilyId)
+            sessionStore.saveAuth(
+                token = auth.token,
+                userId = auth.user.id,
+                displayName = auth.user.displayName,
+                roleLabel = auth.user.roleLabel,
+                phone = auth.user.phone,
+                isAdmin = auth.user.isAdmin,
+                familyName = familyName,
+                familyCipherKey = cipherKey
             )
-            result.onSuccess { auth ->
-                val (primaryKey, fallbackKey) = withContext(Dispatchers.Default) {
-                    CryptoBox.deriveKey(resolvedPassphrase, familyId) to
-                        if (familyId.isNotBlank()) CryptoBox.deriveLegacyKey(resolvedPassphrase) else null
-                }
-                derivedKey = primaryKey
-                legacyDerivedKey = fallbackKey
-                sessionStore.updateActivePassphrase(resolvedPassphrase)
-                sessionStore.saveAuth(
-                    token = auth.token,
-                    userId = auth.user.id,
-                    displayName = auth.user.displayName,
-                    roleLabel = auth.user.roleLabel,
-                    phone = auth.user.phone,
-                    isAdmin = auth.user.isAdmin,
-                    familyName = _uiState.value.serverInfo?.familyName.orEmpty()
-                )
-                sessionStore.clearPendingTunnelToken()
-                _uiState.update {
-                    it.copy(
-                        loading = false,
-                        addingAccount = false,
-                        familyPassphrase = resolvedPassphrase,
-                        token = auth.token,
-                        currentUser = auth.user,
-                        receivedTunnelToken = "",
-                        pairingBundle = "",
-                        route = ClientRoute.ROOMS
-                    )
-                }
-                loadWorkspaceAndConnect()
-            }.onFailure { err ->
-                _uiState.update { it.copy(loading = false, error = err.message ?: "注册失败") }
-            }
-        }
-    }
 
-    fun login(
-        account: String,
-        pin: String,
-        passphraseInput: String = ""
-    ) {
-        val state = _uiState.value
-        val resolvedPassphrase = passphraseInput.trim().ifBlank { state.familyPassphrase }
-        if (resolvedPassphrase.length < 4) {
-            _uiState.update { it.copy(error = "请输入至少 4 位的家庭共享加密口令（用于解密聊天记录）") }
-            return
-        }
-        val trimmedAccount = account.trim()
-        val familyId = state.expectedFamilyId.ifBlank { state.serverInfo?.familyId.orEmpty() }
-        viewModelScope.launch {
-            _uiState.update { it.copy(loading = true, error = null) }
-            val result = apiClient.login(
-                state.serverUrl,
-                LoginRequest(
-                    displayName = trimmedAccount,
-                    account = trimmedAccount,
-                    pin = pin,
-                    expectedFamilyId = familyId
-                )
-            )
-            result.onSuccess { auth ->
-                val (primaryKey, fallbackKey) = withContext(Dispatchers.Default) {
-                    CryptoBox.deriveKey(resolvedPassphrase, familyId) to
-                        if (familyId.isNotBlank()) CryptoBox.deriveLegacyKey(resolvedPassphrase) else null
-                }
-                derivedKey = primaryKey
-                legacyDerivedKey = fallbackKey
-                sessionStore.updateActivePassphrase(resolvedPassphrase)
-                sessionStore.saveAuth(
+            _uiState.update {
+                it.copy(
+                    loading = false,
+                    addingAccount = false,
+                    activeAccountKey = switched.accountKey,
+                    managerUrl = switched.managerUrl,
+                    serverUrl = switched.serverUrl,
+                    expectedFamilyId = finalFamilyId,
+                    authorizedAccount = info.authorizedAdminAccount,
+                    familyPassphrase = cipherKey,
+                    serverInfo = info,
+                    adminOverview = null,
+                    latestAuthorizedPhone = null,
+                    currentUser = auth.user,
                     token = auth.token,
-                    userId = auth.user.id,
-                    displayName = auth.user.displayName,
-                    roleLabel = auth.user.roleLabel,
-                    phone = auth.user.phone,
-                    isAdmin = auth.user.isAdmin,
-                    familyName = _uiState.value.serverInfo?.familyName.orEmpty()
+                    rooms = emptyList(),
+                    members = emptyList(),
+                    activeRoom = null,
+                    messages = emptyList(),
+                    wsConnected = false,
+                    route = ClientRoute.ROOMS,
+                    notice = "已重新登录 $familyName（${auth.user.displayName}）"
                 )
-                sessionStore.clearPendingTunnelToken()
-                _uiState.update {
-                    it.copy(
-                        loading = false,
-                        addingAccount = false,
-                        familyPassphrase = resolvedPassphrase,
-                        token = auth.token,
-                        currentUser = auth.user,
-                        receivedTunnelToken = "",
-                        pairingBundle = "",
-                        route = ClientRoute.ROOMS
-                    )
-                }
-                loadWorkspaceAndConnect()
-            }.onFailure { err ->
-                _uiState.update { it.copy(loading = false, error = err.message ?: "登录失败") }
             }
+            loadWorkspaceAndConnect()
         }
     }
 
     fun updateFamilyPassphrase(newPassphrase: String) {
         val trimmed = newPassphrase.trim()
         if (trimmed.length < 4) {
-            _uiState.update { it.copy(error = "家庭共享加密口令至少 4 位") }
+            _uiState.update { it.copy(error = "家庭加密密钥至少 4 位") }
             return
         }
         val state = _uiState.value
         val familyId = state.expectedFamilyId.ifBlank { state.serverInfo?.familyId.orEmpty() }
         viewModelScope.launch {
-            val (primaryKey, fallbackKey) = withContext(Dispatchers.Default) {
-                CryptoBox.deriveKey(trimmed, familyId) to
-                    if (familyId.isNotBlank()) CryptoBox.deriveLegacyKey(trimmed) else null
-            }
-            derivedKey = primaryKey
-            legacyDerivedKey = fallbackKey
+            applyCipherKey(trimmed, familyId)
             sessionStore.updateActivePassphrase(trimmed)
             _uiState.update {
                 it.copy(
                     familyPassphrase = trimmed,
-                    notice = "已更新本机家庭加密口令并重新解密消息"
+                    notice = "已更新本机加密密钥并重新解密消息"
                 )
             }
             val currentRoom = state.activeRoom
@@ -713,7 +488,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     fun changePin(currentPin: String, newPin: String) {
         val state = _uiState.value
         if (newPin.length < 4) {
-            _uiState.update { it.copy(error = "新 PIN 码至少 4 位") }
+            _uiState.update { it.copy(error = "新登录密码至少 4 位") }
             return
         }
         viewModelScope.launch {
@@ -724,6 +499,11 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 ChangePinRequest(currentPin = currentPin, newPin = newPin)
             )
             result.onSuccess { auth ->
+                val familyId = auth.familyId.ifBlank { state.expectedFamilyId }
+                val cipherKey = auth.familyCipherKey.trim().ifBlank { state.familyPassphrase }
+                if (cipherKey.isNotBlank()) {
+                    applyCipherKey(cipherKey, familyId)
+                }
                 sessionStore.saveAuth(
                     token = auth.token,
                     userId = auth.user.id,
@@ -731,19 +511,21 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                     roleLabel = auth.user.roleLabel,
                     phone = auth.user.phone,
                     isAdmin = auth.user.isAdmin,
-                    familyName = _uiState.value.serverInfo?.familyName.orEmpty()
+                    familyName = _uiState.value.serverInfo?.familyName.orEmpty(),
+                    familyCipherKey = cipherKey
                 )
                 _uiState.update {
                     it.copy(
                         loading = false,
                         token = auth.token,
                         currentUser = auth.user,
-                        notice = "个人登录 PIN 码已修改，并刷新安全凭证"
+                        familyPassphrase = cipherKey,
+                        notice = "登录密码已修改，安全凭证已刷新"
                     )
                 }
                 loadWorkspaceAndConnect()
             }.onFailure { err ->
-                _uiState.update { it.copy(loading = false, error = err.message ?: "修改 PIN 码失败") }
+                _uiState.update { it.copy(loading = false, error = err.message ?: "修改密码失败") }
             }
         }
     }
@@ -799,23 +581,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 return@launch
             }
 
-            val (primaryKey, fallbackKey) = withContext(Dispatchers.Default) {
-                if (switched.familyPassphrase.isNotBlank()) {
-                    CryptoBox.deriveKey(switched.familyPassphrase, switched.expectedFamilyId) to
-                        if (switched.expectedFamilyId.isNotBlank()) CryptoBox.deriveLegacyKey(switched.familyPassphrase) else null
-                } else {
-                    null to null
-                }
-            }
-            derivedKey = primaryKey
-            legacyDerivedKey = fallbackKey
-
-            val bundle = buildPairingBundle(
-                familyId = switched.expectedFamilyId,
-                account = switched.authorizedAccount,
-                targetDomain = switched.serverUrl,
-                tunnelToken = switched.pendingTunnelToken
-            )
+            applyCipherKey(switched.familyPassphrase, switched.expectedFamilyId)
 
             _uiState.update {
                 it.copy(
@@ -825,12 +591,11 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                     serverUrl = switched.serverUrl,
                     expectedFamilyId = switched.expectedFamilyId,
                     authorizedAccount = switched.authorizedAccount,
-                    receivedTunnelToken = switched.pendingTunnelToken,
-                    pairingBundle = bundle,
                     familyPassphrase = switched.familyPassphrase,
                     token = switched.token,
                     serverInfo = null,
                     adminOverview = null,
+                    latestAuthorizedPhone = null,
                     currentUser = null,
                     rooms = emptyList(),
                     members = emptyList(),
@@ -840,8 +605,14 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 )
             }
 
-            if (switched.serverUrl.isBlank()) {
-                _uiState.update { it.copy(loading = false, route = ClientRoute.CONNECT) }
+            if (switched.serverUrl.isBlank() || switched.token.isBlank()) {
+                _uiState.update {
+                    it.copy(
+                        loading = false,
+                        route = ClientRoute.CONNECT,
+                        error = if (switched.token.isBlank()) "该账号已退出登录，请点击重新验证密码或使用口令码登录" else null
+                    )
+                }
                 return@launch
             }
 
@@ -851,7 +622,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 _uiState.update {
                     it.copy(
                         loading = false,
-                        route = if (switched.pendingTunnelToken.isNotBlank()) ClientRoute.PAIR_HANDOFF else ClientRoute.CONNECT,
+                        route = ClientRoute.CONNECT,
                         error = "无法连接 ${switched.serverUrl}：${infoResult.exceptionOrNull()?.message ?: "请检查后端隧道是否在线"}"
                     )
                 }
@@ -885,42 +656,24 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 isAdmin = resolvedIsAdmin
             )
 
-            if (switched.token.isNotBlank() && switched.familyPassphrase.isNotBlank()) {
-                val familyDisplay = info.familyName.ifBlank { switched.familyName.ifBlank { switched.serverUrl } }
-                _uiState.update {
-                    it.copy(
-                        loading = false,
-                        serverInfo = info,
-                        currentUser = MemberDto(
-                            id = switched.userId,
-                            displayName = switched.displayName,
-                            roleLabel = switched.roleLabel,
-                            phone = switched.phone,
-                            online = true,
-                            isAdmin = resolvedIsAdmin
-                        ),
-                        route = ClientRoute.ROOMS,
-                        notice = "已切换至 $familyDisplay（${switched.displayName}）"
-                    )
-                }
-                loadWorkspaceAndConnect()
-            } else if (switched.pendingTunnelToken.isNotBlank()) {
-                _uiState.update {
-                    it.copy(
-                        loading = false,
-                        serverInfo = info,
-                        route = ClientRoute.PAIR_HANDOFF
-                    )
-                }
-            } else {
-                _uiState.update {
-                    it.copy(
-                        loading = false,
-                        serverInfo = info,
-                        route = ClientRoute.AUTH
-                    )
-                }
+            val familyDisplay = info.familyName.ifBlank { switched.familyName.ifBlank { switched.serverUrl } }
+            _uiState.update {
+                it.copy(
+                    loading = false,
+                    serverInfo = info,
+                    currentUser = MemberDto(
+                        id = switched.userId,
+                        displayName = switched.displayName,
+                        roleLabel = switched.roleLabel,
+                        phone = switched.phone,
+                        online = true,
+                        isAdmin = resolvedIsAdmin
+                    ),
+                    route = ClientRoute.ROOMS,
+                    notice = "已切换至 $familyDisplay（${switched.displayName}）"
+                )
             }
+            loadWorkspaceAndConnect()
         }
     }
 
@@ -940,24 +693,14 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             }
             derivedKey = null
             legacyDerivedKey = null
-            if (remaining.isNotEmpty()) {
+            if (remaining.isNotEmpty() && remaining.first().token.isNotBlank()) {
                 switchAccount(remaining.first().accountKey)
             } else {
-                _uiState.value = ChatUiState(notice = "已移除该家庭账号")
+                _uiState.value = ChatUiState(
+                    savedAccounts = remaining,
+                    notice = "已移除该家庭账号"
+                )
             }
-        }
-    }
-
-    fun backToConnect() {
-        _uiState.update { it.copy(route = ClientRoute.CONNECT) }
-    }
-
-    fun backToHandoff() {
-        val state = _uiState.value
-        if (state.receivedTunnelToken.isNotBlank()) {
-            _uiState.update { it.copy(route = ClientRoute.PAIR_HANDOFF) }
-        } else {
-            _uiState.update { it.copy(route = ClientRoute.CONNECT) }
         }
     }
 
@@ -971,11 +714,12 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 token = "",
                 currentUser = null,
                 adminOverview = null,
+                latestAuthorizedPhone = null,
                 rooms = emptyList(),
                 messages = emptyList(),
                 activeRoom = null,
                 wsConnected = false,
-                route = if (it.serverUrl.isNotBlank()) ClientRoute.AUTH else ClientRoute.CONNECT,
+                route = ClientRoute.CONNECT,
                 error = reason
             )
         }
@@ -998,7 +742,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             val authFailure = roomsResult.exceptionOrNull() as? UnauthorizedSessionException
                 ?: membersResult.exceptionOrNull() as? UnauthorizedSessionException
             if (authFailure != null) {
-                handleUnauthorizedSession("登录凭证已失效（PIN 已重置或已被移除），请重新登录")
+                handleUnauthorizedSession("登录凭证已失效（密码已重置或已被移除），请重新登录")
                 return@launch
             }
             _uiState.update {
@@ -1031,7 +775,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                                     if (msgErr is UnauthorizedSessionException) {
                                         val latest = _uiState.value
                                         if (latest.serverUrl == expectedServerUrl && latest.token == expectedToken) {
-                                            handleUnauthorizedSession("登录凭证已失效（PIN 已重置或已被移除），请重新登录")
+                                            handleUnauthorizedSession("登录凭证已失效（密码已重置或已被移除），请重新登录")
                                         }
                                         return@launch
                                     }
@@ -1156,7 +900,10 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     fun sendMessage(plaintext: String) {
         val trimmed = plaintext.trim()
         val room = _uiState.value.activeRoom ?: return
-        val key = derivedKey ?: return
+        val key = derivedKey ?: run {
+            _uiState.update { it.copy(error = "缺少家庭加密密钥，请重新登录后再发送") }
+            return
+        }
         if (trimmed.isEmpty()) return
 
         viewModelScope.launch {
@@ -1176,7 +923,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     fun openAdminConsole() {
         val state = _uiState.value
         if (state.currentUser?.isAdmin != true) {
-            _uiState.update { it.copy(error = "仅家庭管理员可打开家庭管理台") }
+            _uiState.update { it.copy(error = "仅家庭管理员可打开授权管理台") }
             return
         }
         viewModelScope.launch {
@@ -1193,7 +940,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                     )
                 }
             }.onFailure { err ->
-                _uiState.update { it.copy(loading = false, error = err.message ?: "无法获取管理台信息") }
+                _uiState.update { it.copy(loading = false, error = err.message ?: "无法获取管理员信息") }
             }
         }
     }
@@ -1218,7 +965,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                     )
                 }
             }.onFailure { err ->
-                _uiState.update { it.copy(loading = false, error = err.message ?: "刷新管理台失败") }
+                _uiState.update { it.copy(loading = false, error = err.message ?: "刷新授权列表失败") }
             }
         }
     }
@@ -1233,16 +980,50 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         }
         viewModelScope.launch {
             _uiState.update { it.copy(loading = true, error = null) }
-            apiClient.authorizePhone(state.serverUrl, state.token, cleanPhone, note.trim()).onSuccess { overview ->
+            apiClient.authorizePhone(state.serverUrl, state.token, cleanPhone, note.trim()).onSuccess { resp ->
+                val msg = if (resp.syncError.isNullOrBlank()) {
+                    "已为 $cleanPhone 生成 32 位口令码并同步到管理端"
+                } else {
+                    "已为 $cleanPhone 生成 32 位口令码（同步管理端暂未完成：${resp.syncError}）"
+                }
                 _uiState.update {
                     it.copy(
                         loading = false,
-                        adminOverview = overview,
-                        notice = "已授权手机号 $cleanPhone，入家二维码已就绪"
+                        adminOverview = resp.overview,
+                        latestAuthorizedPhone = resp.authorizedPhone,
+                        notice = msg
                     )
                 }
             }.onFailure { err ->
-                _uiState.update { it.copy(loading = false, error = err.message ?: "授权手机号失败") }
+                _uiState.update { it.copy(loading = false, error = err.message ?: "授权家人手机号失败") }
+            }
+        }
+    }
+
+    fun resyncAuthorizedPhone(phone: String) {
+        val state = _uiState.value
+        if (state.currentUser?.isAdmin != true) return
+        val cleanPhone = HearthProtocol.normalizePhone(phone)
+        if (cleanPhone.isBlank()) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(loading = true, error = null) }
+            apiClient.resyncAuthorizedPhone(state.serverUrl, state.token, cleanPhone).onSuccess { resp ->
+                _uiState.update { cur ->
+                    val updatedLatest = if (cur.latestAuthorizedPhone?.phone == cleanPhone) {
+                        resp.authorizedPhone
+                    } else cur.latestAuthorizedPhone
+                    cur.copy(
+                        loading = false,
+                        adminOverview = resp.overview,
+                        latestAuthorizedPhone = updatedLatest,
+                        notice = if (resp.syncError.isNullOrBlank()) {
+                            "已将 $cleanPhone 及 32 位口令码同步至管理端"
+                        } else null,
+                        error = resp.syncError?.let { "同步管理端失败：$it" }
+                    )
+                }
+            }.onFailure { err ->
+                _uiState.update { it.copy(loading = false, error = err.message ?: "重新同步管理端失败") }
             }
         }
     }
@@ -1255,11 +1036,14 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             _uiState.update { it.copy(loading = true, error = null) }
             apiClient.revokeAuthorizedPhone(state.serverUrl, state.token, cleanPhone).onSuccess { overview ->
-                _uiState.update {
-                    it.copy(
+                _uiState.update { cur ->
+                    cur.copy(
                         loading = false,
                         adminOverview = overview,
-                        notice = "已撤销手机号 $cleanPhone 的入家授权"
+                        latestAuthorizedPhone = if (cur.latestAuthorizedPhone?.phone == cleanPhone) {
+                            null
+                        } else cur.latestAuthorizedPhone,
+                        notice = "已撤销手机号 $cleanPhone 的授权并通知管理端"
                     )
                 }
             }.onFailure { err ->
@@ -1279,7 +1063,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                         loading = false,
                         adminOverview = overview,
                         serverInfo = it.serverInfo?.copy(registrationLocked = overview.registrationLocked),
-                        notice = if (overview.registrationLocked) "已锁定新成员加入" else "已允许授权手机号通过扫码注册加入"
+                        notice = if (overview.registrationLocked) "已锁定新成员注册" else "已开放授权成员注册加入"
                     )
                 }
             }.onFailure { err ->
@@ -1292,7 +1076,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         val state = _uiState.value
         if (state.currentUser?.isAdmin != true) return
         if (newPin.trim().length < 4) {
-            _uiState.update { it.copy(error = "新 PIN 码至少 4 位") }
+            _uiState.update { it.copy(error = "新密码至少 4 位") }
             return
         }
         viewModelScope.launch {
@@ -1305,11 +1089,11 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                         loading = false,
                         members = membersRes.getOrDefault(it.members),
                         adminOverview = overviewRes.getOrDefault(it.adminOverview),
-                        notice = "已重置该家庭成员的登录 PIN 码"
+                        notice = "已重置该家庭成员的登录密码"
                     )
                 }
             }.onFailure { err ->
-                _uiState.update { it.copy(loading = false, error = err.message ?: "重置 PIN 码失败") }
+                _uiState.update { it.copy(loading = false, error = err.message ?: "重置密码失败") }
             }
         }
     }
@@ -1327,7 +1111,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                         loading = false,
                         members = membersRes.getOrDefault(it.members),
                         adminOverview = overviewRes.getOrDefault(it.adminOverview),
-                        notice = "已将该成员从本家庭移除"
+                        notice = "已移除该家庭成员并撤销其授权"
                     )
                 }
             }.onFailure { err ->
@@ -1347,6 +1131,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                     token = "",
                     currentUser = null,
                     adminOverview = null,
+                    latestAuthorizedPhone = null,
                     rooms = emptyList(),
                     messages = emptyList(),
                     activeRoom = null,
@@ -1365,7 +1150,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             apiClient.disconnectWebSocket()
             sessionStore.clearAll()
-            _uiState.value = ChatUiState(notice = "已清除本地保存的连接地址、隧道凭证与加密口令")
+            _uiState.value = ChatUiState(notice = "已清除本机保存的全部家庭账号与密钥")
         }
     }
 
@@ -1408,7 +1193,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             senderId = dto.senderId,
             senderName = dto.senderName,
             senderRole = dto.senderRole,
-            text = plain.getOrElse { "[家庭口令不匹配，解密失败]" },
+            text = plain.getOrElse { "[家庭密钥不匹配，解密失败]" },
             decryptFailed = plain.isFailure,
             createdAt = dto.createdAt
         )

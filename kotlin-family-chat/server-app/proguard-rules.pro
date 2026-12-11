@@ -5,8 +5,6 @@
 -keep class com.familychat.server.data.** { *; }
 -keep class io.ktor.** { *; }
 -keep class io.netty.** { *; }
--keep class com.google.zxing.** { *; }
--keep class com.journeyapps.barcodescanner.** { *; }
 -dontwarn io.netty.**
 -dontwarn io.ktor.**
 -dontwarn com.google.mediapipe.**

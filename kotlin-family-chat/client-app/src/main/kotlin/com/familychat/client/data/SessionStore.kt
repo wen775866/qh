@@ -88,7 +88,6 @@ data class SavedFamilyAccount(
     val expectedFamilyId: String = "",
     val familyName: String = "",
     val authorizedAccount: String = "",
-    val pendingTunnelToken: String = "",
     val familyPassphrase: String = "",
     val token: String = "",
     val userId: String = "",
@@ -104,7 +103,6 @@ data class SavedSession(
     val serverUrl: String = "",
     val expectedFamilyId: String = "",
     val authorizedAccount: String = "",
-    val pendingTunnelToken: String = "",
     val familyPassphrase: String = "",
     val token: String = "",
     val userId: String = "",
@@ -157,9 +155,7 @@ class SessionStore(private val context: Context) {
         val expectedFamilyId = prefs[keyExpectedFamilyId] ?: ""
         val managerUrl = prefs[keyManagerUrl]?.ifBlank { null } ?: defaultManagerUrl()
         val authorizedAccount = prefs[keyAuthorizedAccount] ?: ""
-        val pendingTunnelToken = LocalKeystoreBox.decrypt(prefs[keyPendingTunnelToken])
 
-        // Migrate legacy single-session storage seamlessly if accounts vault is empty
         val resolvedAccounts = if (accounts.isEmpty() && serverUrl.isNotBlank()) {
             val legacyKey = buildAccountKey(serverUrl, userId.ifBlank { displayName })
             listOf(
@@ -170,7 +166,6 @@ class SessionStore(private val context: Context) {
                     expectedFamilyId = expectedFamilyId,
                     familyName = expectedFamilyId,
                     authorizedAccount = authorizedAccount,
-                    pendingTunnelToken = pendingTunnelToken,
                     familyPassphrase = passphrase,
                     token = token,
                     userId = userId,
@@ -192,7 +187,6 @@ class SessionStore(private val context: Context) {
             serverUrl = serverUrl,
             expectedFamilyId = expectedFamilyId,
             authorizedAccount = authorizedAccount,
-            pendingTunnelToken = pendingTunnelToken,
             familyPassphrase = passphrase,
             token = token,
             userId = userId,
@@ -224,17 +218,18 @@ class SessionStore(private val context: Context) {
 
     suspend fun saveConnection(
         serverUrl: String,
-        passphrase: String,
+        passphrase: String = "",
         expectedFamilyId: String = "",
         familyName: String = "",
         managerUrl: String = "",
-        authorizedAccount: String = "",
-        pendingTunnelToken: String = ""
+        authorizedAccount: String = ""
     ) {
         val normalizedUrl = serverUrl.trim().removeSuffix("/")
         context.dataStore.edit { prefs ->
             prefs[keyServerUrl] = normalizedUrl
-            prefs[keyPassphrase] = LocalKeystoreBox.encrypt(passphrase)
+            if (passphrase.isNotBlank()) {
+                prefs[keyPassphrase] = LocalKeystoreBox.encrypt(passphrase)
+            }
             prefs[keyExpectedFamilyId] = expectedFamilyId
             if (managerUrl.isNotBlank()) prefs[keyManagerUrl] = managerUrl
             if (authorizedAccount.isNotBlank()) {
@@ -242,13 +237,8 @@ class SessionStore(private val context: Context) {
             } else {
                 prefs.remove(keyAuthorizedAccount)
             }
-            if (pendingTunnelToken.isNotBlank()) {
-                prefs[keyPendingTunnelToken] = LocalKeystoreBox.encrypt(pendingTunnelToken)
-            } else {
-                prefs.remove(keyPendingTunnelToken)
-            }
+            prefs.remove(keyPendingTunnelToken)
 
-            // Clear stale active auth when switching to a brand new connection until saveAuth runs
             prefs.remove(keyToken)
             prefs.remove(keyUserId)
             prefs.remove(keyDisplayName)
@@ -270,8 +260,7 @@ class SessionStore(private val context: Context) {
                 expectedFamilyId = expectedFamilyId,
                 familyName = familyName.ifBlank { expectedFamilyId },
                 authorizedAccount = authorizedAccount,
-                pendingTunnelToken = pendingTunnelToken,
-                familyPassphrase = passphrase,
+                familyPassphrase = passphrase.ifBlank { existingSameServer?.familyPassphrase.orEmpty() },
                 token = "",
                 userId = "",
                 displayName = "",
@@ -286,21 +275,6 @@ class SessionStore(private val context: Context) {
         }
     }
 
-    suspend fun clearPendingTunnelToken() {
-        context.dataStore.edit { prefs ->
-            prefs.remove(keyPendingTunnelToken)
-            val activeKey = prefs[keyActiveAccountKey] ?: ""
-            if (activeKey.isNotBlank()) {
-                val vault = readVault(prefs[keyAccountsVault])
-                val idx = vault.indexOfFirst { it.accountKey == activeKey }
-                if (idx >= 0) {
-                    vault[idx] = vault[idx].copy(pendingTunnelToken = "")
-                    prefs[keyAccountsVault] = writeVault(vault)
-                }
-            }
-        }
-    }
-
     suspend fun saveAuth(
         token: String,
         userId: String,
@@ -308,7 +282,8 @@ class SessionStore(private val context: Context) {
         roleLabel: String,
         phone: String = "",
         isAdmin: Boolean = false,
-        familyName: String = ""
+        familyName: String = "",
+        familyCipherKey: String = ""
     ) {
         context.dataStore.edit { prefs ->
             prefs[keyToken] = LocalKeystoreBox.encrypt(token)
@@ -317,6 +292,10 @@ class SessionStore(private val context: Context) {
             prefs[keyPhone] = phone
             prefs[keyRoleLabel] = roleLabel
             prefs[keyIsAdmin] = isAdmin.toString()
+            prefs.remove(keyPendingTunnelToken)
+            if (familyCipherKey.isNotBlank()) {
+                prefs[keyPassphrase] = LocalKeystoreBox.encrypt(familyCipherKey)
+            }
 
             val serverUrl = (prefs[keyServerUrl] ?: "").trim().removeSuffix("/")
             if (serverUrl.isNotBlank()) {
@@ -327,6 +306,11 @@ class SessionStore(private val context: Context) {
                 val baseEntry = vault.firstOrNull {
                     it.accountKey == finalKey || it.accountKey == previousActiveKey || it.accountKey == pendingKey
                 }
+                val resolvedCipherKey = familyCipherKey.ifBlank {
+                    LocalKeystoreBox.decrypt(prefs[keyPassphrase]).ifBlank {
+                        baseEntry?.familyPassphrase.orEmpty()
+                    }
+                }
                 val resolvedEntry = SavedFamilyAccount(
                     accountKey = finalKey,
                     managerUrl = prefs[keyManagerUrl] ?: baseEntry?.managerUrl ?: defaultManagerUrl(),
@@ -334,10 +318,7 @@ class SessionStore(private val context: Context) {
                     expectedFamilyId = prefs[keyExpectedFamilyId] ?: baseEntry?.expectedFamilyId.orEmpty(),
                     familyName = familyName.ifBlank { baseEntry?.familyName.orEmpty() },
                     authorizedAccount = prefs[keyAuthorizedAccount] ?: baseEntry?.authorizedAccount.orEmpty(),
-                    pendingTunnelToken = "",
-                    familyPassphrase = LocalKeystoreBox.decrypt(prefs[keyPassphrase]).ifBlank {
-                        baseEntry?.familyPassphrase.orEmpty()
-                    },
+                    familyPassphrase = resolvedCipherKey,
                     token = token,
                     userId = userId,
                     displayName = displayName,
@@ -388,15 +369,11 @@ class SessionStore(private val context: Context) {
                 prefs[keyExpectedFamilyId] = target.expectedFamilyId
                 prefs[keyManagerUrl] = target.managerUrl.ifBlank { defaultManagerUrl() }
                 prefs[keyPassphrase] = LocalKeystoreBox.encrypt(target.familyPassphrase)
+                prefs.remove(keyPendingTunnelToken)
                 if (target.authorizedAccount.isNotBlank()) {
                     prefs[keyAuthorizedAccount] = target.authorizedAccount
                 } else {
                     prefs.remove(keyAuthorizedAccount)
-                }
-                if (target.pendingTunnelToken.isNotBlank()) {
-                    prefs[keyPendingTunnelToken] = LocalKeystoreBox.encrypt(target.pendingTunnelToken)
-                } else {
-                    prefs.remove(keyPendingTunnelToken)
                 }
                 if (target.token.isNotBlank()) {
                     prefs[keyToken] = LocalKeystoreBox.encrypt(target.token)
@@ -468,11 +445,6 @@ class SessionStore(private val context: Context) {
         context.dataStore.edit { prefs ->
             val activeKey = prefs[keyActiveAccountKey] ?: ""
             prefs.remove(keyToken)
-            prefs.remove(keyUserId)
-            prefs.remove(keyDisplayName)
-            prefs.remove(keyPhone)
-            prefs.remove(keyRoleLabel)
-            prefs.remove(keyIsAdmin)
             if (activeKey.isNotBlank()) {
                 val vault = readVault(prefs[keyAccountsVault])
                 val idx = vault.indexOfFirst { it.accountKey == activeKey }

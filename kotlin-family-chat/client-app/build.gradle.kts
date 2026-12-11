@@ -84,9 +84,5 @@ dependencies {
     implementation(libs.ktor.client.content.negotiation)
     implementation(libs.ktor.serialization.kotlinx.json)
 
-    // QR Code Generation & Camera Scanning
-    implementation(libs.zxing.core)
-    implementation(libs.zxing.android.embedded)
-
     debugImplementation(libs.androidx.ui.tooling)
 }

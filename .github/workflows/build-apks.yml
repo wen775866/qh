@@ -378,10 +378,12 @@ jobs:
 
       - name: Build Server Debug & Release APKs
         env:
+          MANAGEMENT_PORTAL_URL: ${{ vars.MANAGEMENT_PORTAL_URL || secrets.MANAGEMENT_PORTAL_URL || 'https://v0v0.cc.cd' }}
           APP_VERSION_CODE: ${{ needs.prepare-version.outputs.version_code }}
           APP_VERSION_NAME: ${{ needs.prepare-version.outputs.version_name }}
         run: |
           gradle :server-app:assembleDebug :server-app:assembleRelease --no-daemon \
+            -PMANAGEMENT_PORTAL_URL="$MANAGEMENT_PORTAL_URL" \
             -PAPP_VERSION_CODE="$APP_VERSION_CODE" \
             -PAPP_VERSION_NAME="$APP_VERSION_NAME"
 

@@ -31,6 +31,10 @@ data class MemberEntity(
 data class AuthorizedPhoneEntity(
     @PrimaryKey val phone: String,
     val note: String = "",
+    val passcode: String = "",
+    val passcodeHash: String = "",
+    val passcodeSalt: String = "",
+    val syncedToManager: Boolean = false,
     val createdAt: Long,
     val usedByMemberId: String? = null,
     val usedByDisplayName: String? = null
@@ -136,6 +140,9 @@ interface AuthorizedPhoneDao {
     @Query("UPDATE authorized_phones SET usedByMemberId = :memberId, usedByDisplayName = :displayName WHERE LOWER(phone) = LOWER(:phone)")
     suspend fun markUsed(phone: String, memberId: String, displayName: String)
 
+    @Query("UPDATE authorized_phones SET syncedToManager = :synced WHERE LOWER(phone) = LOWER(:phone)")
+    suspend fun markSynced(phone: String, synced: Boolean)
+
     @Query("DELETE FROM authorized_phones WHERE LOWER(phone) = LOWER(:phone)")
     suspend fun deleteByPhone(phone: String)
 
@@ -224,7 +231,7 @@ interface ExtractedFormDao {
         ServerConfigEntity::class,
         ExtractedFormEntity::class
     ],
-    version = 5,
+    version = 6,
     exportSchema = false
 )
 abstract class ServerDatabase : RoomDatabase() {
@@ -287,6 +294,15 @@ abstract class ServerDatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_5_6 = object : Migration(5, 6) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE authorized_phones ADD COLUMN passcode TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE authorized_phones ADD COLUMN passcodeHash TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE authorized_phones ADD COLUMN passcodeSalt TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE authorized_phones ADD COLUMN syncedToManager INTEGER NOT NULL DEFAULT 0")
+            }
+        }
+
         fun getInstance(context: Context): ServerDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -294,7 +310,13 @@ abstract class ServerDatabase : RoomDatabase() {
                     ServerDatabase::class.java,
                     "hearth_server.db"
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
+                    .addMigrations(
+                        MIGRATION_1_2,
+                        MIGRATION_2_3,
+                        MIGRATION_3_4,
+                        MIGRATION_4_5,
+                        MIGRATION_5_6
+                    )
                     .build()
                     .also { INSTANCE = it }
             }
